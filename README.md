@@ -1,3 +1,5 @@
+***Deepseek 4.1 in Cline experiment***
+
 # DevNotes - build notes
 
 Phase 1 of `mutual-notepad-plan.md`, implemented. Phase 2 and 3 items were
