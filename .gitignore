@@ -1,0 +1,26 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+*.userprefs
+.vs/
+
+# Editors
+.idea/
+.vscode/
+
+# Credentials and local state must never be committed.
+# These live in %LOCALAPPDATA%\DevNotes rather than the repo, but ignore the
+# names defensively in case a copy is ever taken.
+connection.dat
+connection.dat.tmp
+settings.json
+
+# WebView2 user data folder, if it is ever created beside the executable
+*.WebView2/
+
+# NuGet
+*.nupkg

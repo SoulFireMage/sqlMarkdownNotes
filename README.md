@@ -1,0 +1,125 @@
+# DevNotes - build notes
+
+Phase 1 of `mutual-notepad-plan.md`, implemented. Phase 2 and 3 items were
+deliberately **not** started (constraint 7: scope discipline).
+
+## Run it
+
+```powershell
+cd DevNotes
+dotnet run
+```
+
+First start shows the connection dialog. Against the throwaway container that is
+already running on this machine:
+
+| Field | Value |
+|---|---|
+| SQL Server | `localhost,1433` |
+| Database | `DevNotes` |
+| SQL login | `sa` |
+| Password | the container's `MSSQL_SA_PASSWORD` |
+
+The password is deliberately not written down here - it is whatever was passed to
+the container when it was created, and this repo is public. Ask Docker for it:
+
+```powershell
+docker inspect temp-sql --format '{{json .Config.Env}}'
+```
+
+`Encrypt=True;TrustServerCertificate=True` is applied for you. Saved connections
+live in `%LOCALAPPDATA%\DevNotes\connection.dat` - one DPAPI (`CurrentUser`)
+protected blob holding the whole book, so the password is never written in plain
+text and never leaves that file.
+
+## Connections
+
+`File -> Connections...` opens the connection manager. The active target is also
+shown in the status bar (`localhost,1433\DevNotes`) so it is always clear which
+database the notes are coming from.
+
+- Multiple named profiles, with New / Edit / Duplicate / Delete / Test and
+  *Use this connection*. Editing reuses the same form as first run, which tests
+  the connection before it will save.
+- The profile list never shows a password - only "stored, encrypted" - and the
+  active profile is marked `●`.
+- **Switching is guarded.** The schema is bootstrapped against the new target
+  first and only then is the repository swapped, so a wrong password or a missing
+  database is reported and the running connection keeps working. The active
+  profile in the stored book is updated *only after* a switch succeeds, so a
+  profile that cannot connect is never left marked active.
+- The active profile cannot be deleted, and the last remaining profile cannot be
+  deleted at all.
+- Every change is written as it is made - there is no Save button and nothing to
+  lose by closing the dialog.
+- Per-profile history (last used, last successful test, last error) is kept for
+  diagnosis; the error text is the real `SqlException` message.
+
+A file written by an earlier build held a bare connection string. It is detected
+on load and wrapped into a single profile named `Default`, so an existing setup
+keeps working without re-entering anything.
+
+## What is here
+
+- `Data/Schema.cs` - idempotent DDL bootstrap, split on `GO` (which is not
+  T-SQL) and executed batch by batch, plus a numbered migration block list.
+- `Data/NoteRepository.cs` - all queries; `ROWVERSION` compare on every write.
+- `MainWindow` - three panes with splitters, debounced (`300ms`) WebView2
+  preview with scroll preservation, `RowVer` save path, conflict dialog with all
+  three actions, status bar showing machine + local timestamps.
+- `ConflictDialog` - reload / overwrite / save-as-new. Not in the plan's file
+  list, but section 6 asks for three buttons and a message naming the other
+  machine, which a MessageBox cannot express clearly.
+
+Deferred to Phase 2 by design: search box, tag entry and filter UI, soft-delete
+UI, palette-driven CSS. The repository already takes query and tag parameters,
+so wiring those controls is a UI-only change. `NoteRepository.SoftDelete` and
+`ListTags` are implemented and validated but not yet called from the UI.
+
+## Two things the container test cannot tell you
+
+1. **Permissions.** Container `sa` is sysadmin, so `CREATE SCHEMA` always
+   succeeds. The bootstrap detects existing objects and skips the create
+   batches rather than assuming DDL rights; if objects are missing and the login
+   cannot create them, the app reports the real SQL error and offers
+   retry / reconfigure / exit.
+2. **Collation.** The container is `SQL_Latin1_General_CP1_CI_AS`. Tag names are
+   lower-cased in application code regardless, so a case-sensitive client
+   database behaves the same.
+
+## sqlcmd gotchas found while testing
+
+The filtered index `IX_DevNotes_EditedDate ... WHERE IsDeleted = 0` makes
+`QUOTED_IDENTIFIER ON` mandatory for any DML against `Kat.DevNotes`.
+`Microsoft.Data.SqlClient` sets that (so the app is fine), but plain `sqlcmd`
+defaults it off and an `INSERT` fails with *"SET options have incorrect settings:
+'QUOTED_IDENTIFIER'"* (error 1934). Use `-I` with sqlcmd, and `-C` to trust the
+container's self-signed certificate:
+
+```powershell
+sqlcmd -S localhost,1433 -U sa -P '<container SA password>' -C -I -d DevNotes -Q "SELECT TOP 5 * FROM Kat.DevNotes"
+```
+
+## Deviations from the plan, and why
+
+- Project creation used `dotnet new wpf -n DevNotes -f net8.0`; the installed
+  SDK templates reject `-f net8.0-windows` (they accept `net8.0` and emit
+  `net8.0-windows`). The resulting csproj matches what the plan requires.
+- Added `Config/UserSettings.cs` and `Rendering/MarkdownRenderer.cs`'s embedded
+  CSS loader: the plan's acceptance criterion "column widths persist across
+  restart" needs somewhere to persist them, and the preview template needs the
+  CSS inlined (section 7).
+- Column widths are persisted as **proportions** and restored as star widths, not
+  as pixel widths. Saving pixels turned the star-sized columns into fixed ones,
+  so widening the window left an empty strip down the right-hand side. A
+  settings file written by the first build held pixel widths; it is migrated to
+  proportions once on load and then rewritten.
+- Added the connection manager (`ConnectionProfile`, `ConnectionBook`,
+  `ConnectionManagerDialog`) on request after Phase 1. `ConnectionStore` now
+  holds one DPAPI-protected blob containing every profile, `ConnectionDialog` is
+  the single-profile editor, and `App` owns activation so a failed switch can
+  never leave the app half-connected. The legacy single-connection-string file is
+  migrated into a profile named `Default`.
+- WebView2's user data folder is pinned to `%LOCALAPPDATA%\DevNotes\WebView2`,
+  because next to the executable it is not writable once installed under
+  `Program Files`.

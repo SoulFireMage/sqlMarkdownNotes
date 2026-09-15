@@ -1,0 +1,51 @@
+<Window x:Class="DevNotes.ConnectionDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DevNotes - SQL Server connection"
+        Width="480"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBackgroundBrush}">
+
+    <StackPanel Margin="18">
+
+        <TextBlock Text="Name" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+        <TextBox x:Name="NameBox" Margin="0,4,0,12" Padding="4,3" MaxLength="80" />
+
+        <TextBlock Text="SQL Server" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+        <TextBox x:Name="ServerBox" Margin="0,4,0,12" Padding="4,3" />
+        <TextBlock Text="Database" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+        <TextBox x:Name="DatabaseBox" Margin="0,4,0,12" Padding="4,3" />
+        <TextBlock Text="SQL login (User Id)" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+        <TextBox x:Name="UserBox" Margin="0,4,0,12" Padding="4,3" />
+        <TextBlock Text="Password" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+        <PasswordBox x:Name="PasswordBox" Margin="0,4,0,12" Padding="4,3" />
+
+        <TextBlock Foreground="{DynamicResource SubtleTextBrush}"
+                   TextWrapping="Wrap"
+                   FontSize="11"
+                   Text="SQL authentication only - integrated security is not available. Encrypt=True and TrustServerCertificate=True are set for you (a self-signed server certificate is normal here). Details are stored in one DPAPI-encrypted file for the current Windows user; the password is never written in plain text." />
+
+        <TextBlock x:Name="MessageText"
+                   Margin="0,12,0,0"
+                   MinHeight="34"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource SubtleTextBrush}" />
+
+        <Grid Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0" Content="Test Connection" Padding="10,4" Click="Test_Click" />
+            <Button Grid.Column="2" Content="Save" Padding="16,4" Margin="0,0,8,0" IsDefault="True" Click="Save_Click" />
+            <Button Grid.Column="3" Content="Cancel" Padding="16,4" IsCancel="True" />
+        </Grid>
+
+    </StackPanel>
+</Window>

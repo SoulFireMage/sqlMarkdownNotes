@@ -1,0 +1,102 @@
+/* DevNotes preview pane styling.
+   Inlined into the HTML template by MarkdownRenderer - this file is an
+   embedded resource, not a linked asset, so the WebView needs no file access.
+   Colours deliberately mirror the values in Theme/Palette.xaml. */
+
+html {
+    background: #ffffff;
+}
+
+body {
+    font-family: "Segoe UI", "Segoe UI Variable Text", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    color: #1f2328;
+    background: #ffffff;
+    margin: 0;
+    padding: 16px 20px 48px 20px;
+    overflow-wrap: break-word;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    line-height: 1.25;
+    margin: 1.4em 0 0.5em 0;
+    font-weight: 600;
+}
+
+h1 { font-size: 1.7em; border-bottom: 1px solid #e4e5e9; padding-bottom: 0.25em; }
+h2 { font-size: 1.4em; border-bottom: 1px solid #e9eaee; padding-bottom: 0.2em; }
+h3 { font-size: 1.2em; }
+h4 { font-size: 1.05em; }
+h5, h6 { font-size: 1em; color: #6a6f76; }
+
+p, ul, ol, blockquote, table, pre { margin: 0.75em 0; }
+
+a { color: #2f6fbf; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+ul, ol { padding-left: 1.7em; }
+li { margin: 0.2em 0; }
+
+code {
+    font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+    font-size: 0.9em;
+    background: #f2f3f5;
+    border: 1px solid #e4e5e9;
+    border-radius: 3px;
+    padding: 0.1em 0.32em;
+}
+
+pre {
+    background: #f6f6f8;
+    border: 1px solid #e4e5e9;
+    border-radius: 4px;
+    padding: 10px 12px;
+    overflow-x: auto;
+}
+
+pre code {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 0.88em;
+    line-height: 1.45;
+}
+
+blockquote {
+    border-left: 3px solid #d3d5da;
+    color: #6a6f76;
+    margin-left: 0;
+    padding: 0.1em 0 0.1em 12px;
+}
+
+table {
+    border-collapse: collapse;
+    font-size: 0.95em;
+}
+
+th, td {
+    border: 1px solid #d3d5da;
+    padding: 4px 9px;
+    text-align: left;
+}
+
+th {
+    background: #ececf1;
+    font-weight: 600;
+}
+
+hr {
+    border: none;
+    border-top: 1px solid #d3d5da;
+    margin: 1.5em 0;
+}
+
+img { max-width: 100%; }
+
+/* Markdig task lists (UseAdvancedExtensions) */
+.task-list-item { list-style-type: none; margin-left: -1.4em; }
+.task-list-item input { margin-right: 0.5em; }
+
+/* Empty state - rendered when the note body is blank, see MarkdownRenderer */
+p.devnotes-empty { color: #6a6f76; font-style: italic; }

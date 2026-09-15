@@ -1,0 +1,47 @@
+<Window x:Class="DevNotes.ConflictDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Note changed elsewhere"
+        Width="440"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBackgroundBrush}">
+
+    <StackPanel Margin="18">
+
+        <TextBlock x:Name="HeadlineText"
+                   FontWeight="SemiBold"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource TextBrush}" />
+
+        <TextBlock x:Name="DetailText"
+                   Margin="0,10,0,0"
+                   TextWrapping="Wrap"
+                   FontSize="12"
+                   Foreground="{DynamicResource SubtleTextBrush}" />
+
+        <Button Content="Reload _(discard my changes)"
+                Margin="0,18,0,0"
+                Padding="10,6"
+                HorizontalContentAlignment="Left"
+                Click="Reload_Click" />
+        <Button Content="Overwrite their version"
+                Margin="0,6,0,0"
+                Padding="10,6"
+                HorizontalContentAlignment="Left"
+                Click="Overwrite_Click" />
+        <Button Content="Save _as a new note"
+                Margin="0,6,0,0"
+                Padding="10,6"
+                HorizontalContentAlignment="Left"
+                Click="SaveAsNew_Click" />
+        <Button Content="Cancel"
+                Margin="0,12,0,0"
+                Padding="10,6"
+                HorizontalContentAlignment="Left"
+                IsCancel="True" />
+
+    </StackPanel>
+</Window>
