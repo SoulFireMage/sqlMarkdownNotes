@@ -63,6 +63,14 @@ pre code {
     line-height: 1.45;
 }
 
+/* Syntax highlighting (highlight.js). This file is inlined after the theme, so
+   these win over it: the padding stays on <pre> rather than the inner element,
+   and the block keeps the app's background instead of the theme's white. */
+pre code.hljs {
+    background: transparent;
+    padding: 0;
+}
+
 blockquote {
     border-left: 3px solid #d3d5da;
     color: #6a6f76;

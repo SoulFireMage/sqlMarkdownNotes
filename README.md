@@ -71,6 +71,32 @@ keeps working without re-entering anything.
   list, but section 6 asks for three buttons and a message naming the other
   machine, which a MessageBox cannot express clearly.
 
+## The preview
+
+`Ctrl+E`, the toolbar **Editor pane** toggle, or **View -> Show editor pane**
+hides the title and markdown editor, leaving the note list and the rendered
+note - a read-only view of the output. The editor's width goes to the preview
+rather than to the list, and the hidden pane is collapsed outright so its text
+boxes are not tab stops either. The choice is remembered between sessions, and
+the split you had chosen is kept for when you show the editor again.
+
+Code blocks are syntax highlighted. `highlight.js` (BSD-3-Clause, vendored in
+`Rendering/`) is applied to the rendered preview, in the GitHub light theme,
+which is in step with `Theme/Palette.xaml`.
+
+Two implementation notes worth knowing:
+
+- The highlighter is **injected** via
+  `CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync`, not inlined into the
+  HTML like the CSS is. Minified JavaScript contains the literal sequences
+  `<!--` and `<script`, which can derail the HTML parser inside an inline
+  `<script>` block. Injecting it also avoids re-sending 130 KB on every debounced
+  re-render.
+- Everything ships in the assembly. There is no CDN reference, because the client
+  site is reached over VPN and Horizon and may have no internet at all.
+  `highlight.min.js` is the common language bundle; the PowerShell grammar is not
+  in it, so `highlight-powershell.min.js` is appended.
+
 Deferred to Phase 2 by design: search box, tag entry and filter UI, soft-delete
 UI, palette-driven CSS. The repository already takes query and tag parameters,
 so wiring those controls is a UI-only change. `NoteRepository.SoftDelete` and
@@ -120,6 +146,9 @@ sqlcmd -S localhost,1433 -U sa -P '<container SA password>' -C -I -d DevNotes -Q
   the single-profile editor, and `App` owns activation so a failed switch can
   never leave the app half-connected. The legacy single-connection-string file is
   migrated into a profile named `Default`.
+- Added syntax highlighting and the editor show/hide toggle on request after
+  Phase 1. Neither is a plan item; both are additive and touch no data-layer
+  behaviour.
 - WebView2's user data folder is pinned to `%LOCALAPPDATA%\DevNotes\WebView2`,
   because next to the executable it is not writable once installed under
   `Program Files`.

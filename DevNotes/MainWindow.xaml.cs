@@ -39,6 +39,10 @@ public partial class MainWindow : Window
     private bool _suppressChangeTracking;   // set while the editor text is assigned programmatically
     private bool _isRefreshingList;         // set while ItemsSource / SelectedItem are being set
     private bool _isWebViewReady;
+    private bool _isSyncingEditorPaneToggle;  // set while the menu/toolbar toggle state is assigned
+
+    private const double EditorColumnMinWidth = 220;
+    private const double SplitterWidth = 4;
 
     public MainWindow()
     {
@@ -46,6 +50,7 @@ public partial class MainWindow : Window
 
         _settings = UserSettings.Load();
         ApplySettings();
+        SetEditorPaneVisible(_settings.EditorPaneVisible);
 
         _previewTimer = new DispatcherTimer { Interval = PreviewDebounce };
         _previewTimer.Tick += PreviewTimer_Tick;
@@ -97,9 +102,96 @@ public partial class MainWindow : Window
             e.Handled = true;
             StartNewNote();
         }
+        else if (e.Key == Key.E)
+        {
+            e.Handled = true;
+            SetEditorPaneVisible(!_settings.EditorPaneVisible);
+        }
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+
+    // ---------------------------------------------------------------------
+    // Editor pane: show / hide
+    // ---------------------------------------------------------------------
+
+    private void ShowEditor_Click(object sender, RoutedEventArgs e) =>
+        SetEditorPaneVisible(ShowEditorMenuItem.IsChecked);
+
+    private void EditorPaneToggle_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingEditorPaneToggle) return;
+
+        SetEditorPaneVisible(true);
+    }
+
+    private void EditorPaneToggle_Unchecked(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingEditorPaneToggle) return;
+
+        SetEditorPaneVisible(false);
+    }
+
+    /// <summary>
+    /// Shows or hides the title/markdown editor pane, leaving the note list and
+    /// the rendered preview - the read-only "just show me the output" view.
+    /// </summary>
+    private void SetEditorPaneVisible(bool visible)
+    {
+        _settings.EditorPaneVisible = visible;
+        ApplyEditorPaneVisibility();
+
+        // Keep the menu item and the toolbar toggle in step. Assigning IsChecked
+        // raises the toggle's events, so they are suppressed around it.
+        _isSyncingEditorPaneToggle = true;
+        try
+        {
+            ShowEditorMenuItem.IsChecked = visible;
+            EditorPaneToggle.IsChecked = visible;
+        }
+        finally
+        {
+            _isSyncingEditorPaneToggle = false;
+        }
+    }
+
+    private void ApplyEditorPaneVisibility()
+    {
+        var (listRatio, sourceRatio, previewRatio) = _settings.ColumnRatios();
+
+        if (_settings.EditorPaneVisible)
+        {
+            SourcePane.Visibility = Visibility.Visible;
+
+            ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
+            SourceColumn.MinWidth = EditorColumnMinWidth;
+            SourceColumn.Width = new GridLength(sourceRatio, GridUnitType.Star);
+            PreviewColumn.Width = new GridLength(previewRatio, GridUnitType.Star);
+
+            ListSplitterColumn.Width = new GridLength(SplitterWidth);
+            SourceSplitterColumn.Width = new GridLength(SplitterWidth);
+            ListSplitter.Visibility = Visibility.Visible;
+            SourceSplitter.Visibility = Visibility.Visible;
+            return;
+        }
+
+        // Hidden: collapse the editor and both splitters. The editor's share of
+        // the width goes to the preview, because that is what the reader came
+        // for; the note list keeps the size it had.
+        ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
+        SourceColumn.MinWidth = 0;                      // or the column cannot reach zero
+        SourceColumn.Width = new GridLength(0);
+        PreviewColumn.Width = new GridLength(sourceRatio + previewRatio, GridUnitType.Star);
+
+        // Collapsed as well as zero-width: a zero-width TextBox would still be a
+        // tab stop and would still be reachable by screen readers.
+        SourcePane.Visibility = Visibility.Collapsed;
+
+        ListSplitterColumn.Width = new GridLength(0);
+        SourceSplitterColumn.Width = new GridLength(0);
+        ListSplitter.Visibility = Visibility.Collapsed;   // it would resize the hidden editor
+        SourceSplitter.Visibility = Visibility.Collapsed;
+    }
 
     // ---------------------------------------------------------------------
     // Preview pane
@@ -126,6 +218,20 @@ public partial class MainWindow : Window
             PreviewView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             PreviewView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             PreviewView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+
+            // Syntax highlighting. Injected rather than inlined into the HTML for
+            // the reasons in MarkdownRenderer, and registered before the first
+            // navigation so every render is highlighted as it loads.
+            try
+            {
+                await PreviewView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                    MarkdownRenderer.PreviewScript);
+            }
+            catch (Exception)
+            {
+                // Highlighting is decoration. Without it the preview is plain but
+                // still correct, so it must never fail initialisation.
+            }
 
             _isWebViewReady = true;
             await RenderPreviewAsync();
@@ -637,12 +743,8 @@ public partial class MainWindow : Window
         if (_settings.WindowMaximized)
             WindowState = System.Windows.WindowState.Maximized;
 
-        // Star widths, so the panes always fill the window - a saved pixel width
-        // would leave the extra space empty as soon as the window grew.
-        var (listRatio, sourceRatio, previewRatio) = _settings.ColumnRatios();
-        ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
-        SourceColumn.Width = new GridLength(sourceRatio, GridUnitType.Star);
-        PreviewColumn.Width = new GridLength(previewRatio, GridUnitType.Star);
+        // Window geometry only - the column widths are owned by
+        // ApplyEditorPaneVisibility, which also handles the editor being hidden.
     }
 
     private void CaptureSettings()
@@ -664,12 +766,19 @@ public partial class MainWindow : Window
 
         // Store proportions rather than pixels; the columns are star-sized, so
         // these are what the layout actually needs to be restored to.
-        var paneWidth = ListColumn.ActualWidth + SourceColumn.ActualWidth + PreviewColumn.ActualWidth;
-        if (paneWidth > 0)
+        //
+        // Only while the editor pane is visible: hidden, the source column is
+        // zero-width, and storing that would lose the split the user had chosen
+        // once they show the editor again.
+        if (_settings.EditorPaneVisible)
         {
-            _settings.ListColumnRatio = ListColumn.ActualWidth / paneWidth;
-            _settings.SourceColumnRatio = SourceColumn.ActualWidth / paneWidth;
-            _settings.PreviewColumnRatio = PreviewColumn.ActualWidth / paneWidth;
+            var paneWidth = ListColumn.ActualWidth + SourceColumn.ActualWidth + PreviewColumn.ActualWidth;
+            if (paneWidth > 0)
+            {
+                _settings.ListColumnRatio = ListColumn.ActualWidth / paneWidth;
+                _settings.SourceColumnRatio = SourceColumn.ActualWidth / paneWidth;
+                _settings.PreviewColumnRatio = PreviewColumn.ActualWidth / paneWidth;
+            }
         }
 
         _settings.Save();

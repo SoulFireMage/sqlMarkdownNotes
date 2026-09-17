@@ -19,6 +19,11 @@
   <ItemGroup>
     <!-- Inlined into the preview HTML template by Rendering/MarkdownRenderer.cs -->
     <EmbeddedResource Include="Rendering\preview.css" />
+    <EmbeddedResource Include="Rendering\highlight-theme.css" />
+    <!-- Injected into the preview WebView by Rendering/MarkdownRenderer.PreviewScript.
+         Vendored so the preview needs no network - the client site is VPN/Horizon. -->
+    <EmbeddedResource Include="Rendering\highlight.min.js" />
+    <EmbeddedResource Include="Rendering\highlight-powershell.min.js" />
   </ItemGroup>
 
 </Project>

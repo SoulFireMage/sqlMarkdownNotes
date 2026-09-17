@@ -30,21 +30,46 @@
                 <Separator />
                 <MenuItem Header="E_xit" Click="Exit_Click" />
             </MenuItem>
+            <MenuItem Header="_View">
+                <MenuItem x:Name="ShowEditorMenuItem"
+                          Header="_Show editor pane"
+                          InputGestureText="Ctrl+E"
+                          IsCheckable="True"
+                          Click="ShowEditor_Click" />
+            </MenuItem>
         </Menu>
 
         <!-- Toolbar -->
         <Border Grid.Row="1"
-                Background="{DynamicResource ChromeBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,1,0,1"
                 Padding="8,6">
+            <Border.Background>
+                <LinearGradientBrush EndPoint="0.5,1" StartPoint="0.5,0">
+                    <GradientStop Color="#FFC09DFA"/>
+                    <GradientStop Color="White" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.OpacityMask>
+                <LinearGradientBrush EndPoint="0.5,1" StartPoint="0.5,0">
+                    <GradientStop Color="#FFE1DCEE"/>
+                    <GradientStop Color="#FF470AF5" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.OpacityMask>
             <StackPanel Orientation="Horizontal">
                 <Button Content="New" Padding="16,4" Margin="0,0,8,0" Click="NewNote_Click" />
                 <Button Content="Save" Padding="16,4" Margin="0,0,12,0" Click="Save_Click" />
+                <ToggleButton x:Name="EditorPaneToggle"
+                              Content="Editor pane"
+                              Padding="10,4"
+                              Margin="0,0,12,0"
+                              Checked="EditorPaneToggle_Checked"
+                              Unchecked="EditorPaneToggle_Unchecked"
+                              ToolTip="Show or hide the title and markdown editor, leaving just the rendered note (Ctrl+E)" />
                 <TextBlock x:Name="ToolbarNote"
                            VerticalAlignment="Center"
                            FontSize="11"
-                           Text="Ctrl+S saves - Ctrl+N starts a new note."
+                           Text="Ctrl+S saves. Ctrl+N new note. Ctrl+E shows or hides the editor."
                            Foreground="{DynamicResource SubtleTextBrush}" />
             </StackPanel>
         </Border>
@@ -53,9 +78,9 @@
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ListColumn" Width="260" MinWidth="150" />
-                <ColumnDefinition Width="4" />
+                <ColumnDefinition x:Name="ListSplitterColumn" Width="4" />
                 <ColumnDefinition x:Name="SourceColumn" Width="*" MinWidth="220" />
-                <ColumnDefinition Width="4" />
+                <ColumnDefinition x:Name="SourceSplitterColumn" Width="4" />
                 <ColumnDefinition x:Name="PreviewColumn" Width="*" MinWidth="220" />
             </Grid.ColumnDefinitions>
 
@@ -87,14 +112,15 @@
                 </ListBox>
             </DockPanel>
 
-            <GridSplitter Grid.Column="1"
+            <GridSplitter x:Name="ListSplitter"
+                          Grid.Column="1"
                           HorizontalAlignment="Stretch"
                           VerticalAlignment="Stretch"
                           Background="{DynamicResource BorderBrush}"
                           ResizeBehavior="PreviousAndNext" />
 
             <!-- Source -->
-            <DockPanel Grid.Column="2" Background="{DynamicResource PaneBackgroundBrush}">
+            <DockPanel x:Name="SourcePane" Grid.Column="2" Background="{DynamicResource PaneBackgroundBrush}">
                 <StackPanel DockPanel.Dock="Top" Margin="10,8,10,6">
                     <TextBlock Text="Title"
                                FontSize="11"
@@ -122,7 +148,8 @@
                          TextChanged="SourceBox_TextChanged" />
             </DockPanel>
 
-            <GridSplitter Grid.Column="3"
+            <GridSplitter x:Name="SourceSplitter"
+                          Grid.Column="3"
                           HorizontalAlignment="Stretch"
                           VerticalAlignment="Stretch"
                           Background="{DynamicResource BorderBrush}"
@@ -161,7 +188,14 @@
                 <TextBlock x:Name="StatusLeft"
                            FontSize="11"
                            TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource SubtleTextBrush}" />
+                           Foreground="{DynamicResource SubtleTextBrush}" >
+                    <TextBlock.Background>
+                        <LinearGradientBrush EndPoint="0.5,1" StartPoint="0.5,0">
+                            <GradientStop Color="#FFCA99F1"/>
+                            <GradientStop Color="White" Offset="1"/>
+                        </LinearGradientBrush>
+                    </TextBlock.Background>
+                </TextBlock>
                 <TextBlock x:Name="StatusConnection"
                            Grid.Column="1"
                            Margin="12,0,0,0"

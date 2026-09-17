@@ -47,6 +47,12 @@ public sealed class UserSettings
     public double? PreviewColumnWidth { get; set; }
 
     /// <summary>
+    /// Whether the title + markdown editor pane is shown. Hidden leaves the note
+    /// list and the rendered preview, which is the read-only "pretty output" view.
+    /// </summary>
+    public bool EditorPaneVisible { get; set; } = true;
+
+    /// <summary>
     /// The three column proportions, normalised and guaranteed usable. Anything
     /// nonsensical in the file falls back to the defaults rather than producing
     /// a collapsed or overflowing layout.
