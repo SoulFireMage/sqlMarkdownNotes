@@ -23,11 +23,23 @@ namespace DevNotes;
 public partial class MainWindow : Window
 {
     private static readonly TimeSpan PreviewDebounce = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan SearchDebounce = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan NavigationTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _machineName = Environment.MachineName;
     private readonly UserSettings _settings;
     private readonly DispatcherTimer _previewTimer;
+    private readonly DispatcherTimer _searchTimer;
+
+    /// <summary>
+    /// The search the note list is filtered by - what was last applied, not
+    /// what is half-typed in the box. Every list reload (save, refresh,
+    /// connection switch) honours it.
+    /// </summary>
+    private string _appliedSearch = string.Empty;
+
+    /// <summary>Local time the note list was last read from the server, for the status bar.</summary>
+    private DateTime? _listLoadedAt;
 
     /// <summary>The note in the editor. <c>NoteId == 0</c> means "never saved".</summary>
     private Note _current = NewBlankNote();
@@ -54,6 +66,9 @@ public partial class MainWindow : Window
 
         _previewTimer = new DispatcherTimer { Interval = PreviewDebounce };
         _previewTimer.Tick += PreviewTimer_Tick;
+
+        _searchTimer = new DispatcherTimer { Interval = SearchDebounce };
+        _searchTimer.Tick += SearchTimer_Tick;
 
         Title = $"DevNotes - {_machineName}";
 
@@ -90,9 +105,21 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            RefreshFromServer();
+            return;
+        }
+
         if (e.KeyboardDevice.Modifiers != ModifierKeys.Control) return;
 
-        if (e.Key == Key.S)
+        if (e.Key == Key.F)
+        {
+            e.Handled = true;
+            FocusSearch();
+        }
+        else if (e.Key == Key.S)
         {
             e.Handled = true;
             SaveNote();
@@ -219,6 +246,15 @@ public partial class MainWindow : Window
             PreviewView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             PreviewView.CoreWebView2.Settings.IsStatusBarEnabled = false;
 
+            // Switch off the browser's own shortcuts: its F5 reloads a
+            // NavigateToString page (a blank preview) and its Ctrl+F opens a
+            // find bar that only searches the rendered note, not the notes.
+            // AcceleratorKeyPressed still fires regardless of this setting, and
+            // the WPF control forwards it as window key events, which is how
+            // Window_PreviewKeyDown gets F5 / Ctrl+F with the preview focused.
+            // Also drops browser zoom and print; copy and select-all still work.
+            PreviewView.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
+
             // Syntax highlighting. Injected rather than inlined into the HTML for
             // the reasons in MarkdownRenderer, and registered before the first
             // navigation so every render is highlighted as it loads.
@@ -271,14 +307,17 @@ public partial class MainWindow : Window
         await RenderPreviewAsync();
     }
 
-    /// <summary>Renders the current source, preserving the preview's scroll position.</summary>
-    private async Task RenderPreviewAsync()
+    /// <summary>
+    /// Renders the current source. The scroll position is kept while the same
+    /// note is re-rendered; opening a different note starts at its top.
+    /// </summary>
+    private async Task RenderPreviewAsync(bool preserveScroll = true)
     {
         if (!_isWebViewReady) return;
 
         try
         {
-            var scrollTop = await GetPreviewScrollTopAsync();
+            var scrollTop = preserveScroll ? await GetPreviewScrollTopAsync() : 0;
             var html = MarkdownRenderer.Render(SourceBox.Text);
 
             var navigated = new TaskCompletionSource();
@@ -346,19 +385,26 @@ public partial class MainWindow : Window
     // Note list and editor state
     // ---------------------------------------------------------------------
 
-    private void LoadNoteList(int? selectNoteId)
+    /// <summary>
+    /// Re-reads the note list from the server, filtered by the applied search.
+    /// Returns false (having reported why) if the query failed, in which case
+    /// the list on screen is left as it was.
+    ///
+    /// The open note stays open even when the search filters it out of the
+    /// list - searching narrows what is listed; it never closes your work.
+    /// </summary>
+    private bool LoadNoteList(int? selectNoteId)
     {
         IReadOnlyList<NoteSummary> items;
         try
         {
-            // Search and tag filtering are Phase 2; the repository already takes
-            // both, so wiring those controls later is a UI change only.
-            items = Repository.List(null, null);
+            // Tag filtering is still Phase 2; the repository already takes it.
+            items = Repository.List(_appliedSearch, null);
         }
         catch (Exception ex)
         {
             ShowError("Could not load the note list", ex);
-            return;
+            return false;
         }
 
         _isRefreshingList = true;
@@ -373,6 +419,243 @@ public partial class MainWindow : Window
         {
             _isRefreshingList = false;
         }
+
+        if (NoteList.SelectedItem is not null)
+            NoteList.ScrollIntoView(NoteList.SelectedItem);
+
+        _listLoadedAt = DateTime.Now;
+        UpdateSearchStatus(items);
+        UpdateStatusBar();
+        return true;
+    }
+
+    private IReadOnlyList<NoteSummary> ListedNotes =>
+        NoteList.ItemsSource as IReadOnlyList<NoteSummary> ?? Array.Empty<NoteSummary>();
+
+    // ---------------------------------------------------------------------
+    // Search
+    // ---------------------------------------------------------------------
+
+    private void Find_Click(object sender, RoutedEventArgs e) => FocusSearch();
+
+    private void FocusSearch()
+    {
+        SearchBox.Focus();
+        SearchBox.SelectAll();
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var hasText = SearchBox.Text.Length > 0;
+        SearchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        ClearSearchButton.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+
+        // Debounced like the preview: the query runs when typing pauses, not
+        // once per keystroke over the VPN.
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void SearchTimer_Tick(object? sender, EventArgs e)
+    {
+        _searchTimer.Stop();
+        ApplySearch();
+    }
+
+    private void SearchBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Escape when SearchBox.Text.Length > 0:
+                e.Handled = true;
+                ClearSearch();
+                break;
+
+            case Key.Enter:
+                // Run now rather than waiting out the debounce.
+                e.Handled = true;
+                _searchTimer.Stop();
+                ApplySearch();
+                break;
+
+            case Key.Down:
+                e.Handled = true;
+                _searchTimer.Stop();
+                ApplySearch();
+                FocusNoteList();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Moves focus from the search box into the results so they can be walked
+    /// with the arrow keys. With nothing selected yet, the first result is
+    /// selected, which opens it through the usual unsaved-changes prompt.
+    /// </summary>
+    private void FocusNoteList()
+    {
+        if (ListedNotes.Count == 0) return;
+
+        if (NoteList.SelectedIndex < 0) NoteList.SelectedIndex = 0;
+        if (NoteList.SelectedIndex < 0) return;   // the unsaved-changes prompt was cancelled
+
+        NoteList.UpdateLayout();   // the item containers may not exist yet after a new ItemsSource
+        NoteList.ScrollIntoView(NoteList.SelectedItem);
+        (NoteList.ItemContainerGenerator.ContainerFromIndex(NoteList.SelectedIndex) as ListBoxItem)?.Focus();
+    }
+
+    private void ClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        ClearSearch();
+        SearchBox.Focus();
+    }
+
+    private void ClearSearch()
+    {
+        SearchBox.Clear();
+        _searchTimer.Stop();
+        ApplySearch();
+    }
+
+    /// <summary>Applies what is in the search box, if it differs from what the list shows.</summary>
+    private void ApplySearch()
+    {
+        var text = SearchBox.Text.Trim();
+        if (text == _appliedSearch) return;
+
+        var previous = _appliedSearch;
+        _appliedSearch = text;
+
+        if (!LoadNoteList(OpenNoteId()))
+        {
+            // The list still shows the previous results. Put the applied search
+            // back so it tells the truth, and so Enter or F5 retries.
+            _appliedSearch = previous;
+            SearchStatus.Text = "Search failed - press Enter or F5 to try again.";
+            SearchStatus.Visibility = Visibility.Visible;
+        }
+    }
+
+    private int? OpenNoteId() => _current.NoteId == 0 ? null : _current.NoteId;
+
+    private void UpdateSearchStatus(IReadOnlyList<NoteSummary> items)
+    {
+        if (_appliedSearch.Length == 0)
+        {
+            SearchStatus.Text = string.Empty;
+            SearchStatus.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var text = items.Count switch
+        {
+            0 => "No notes match.",
+            1 => "1 note matches.",
+            _ => $"{items.Count} notes match."
+        };
+
+        if (_current.NoteId != 0 && items.All(i => i.NoteId != _current.NoteId))
+            text += " The open note is not among them.";
+
+        SearchStatus.Text = text;
+        SearchStatus.Visibility = Visibility.Visible;
+    }
+
+    // ---------------------------------------------------------------------
+    // Refresh from the server
+    // ---------------------------------------------------------------------
+
+    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshFromServer();
+
+    /// <summary>
+    /// Pulls the latest from SQL Server: the note list (honouring the search)
+    /// and the open note.
+    ///
+    /// Refresh never discards unsaved work. If the open note moved on the
+    /// other machine and there are no local edits, the new version is taken
+    /// quietly. If there <i>are</i> local edits, the same conflict choice the
+    /// save path offers is offered now - finding out at refresh time beats
+    /// finding out on Friday's save.
+    /// </summary>
+    private void RefreshFromServer()
+    {
+        // Whatever is typed in the search box counts, even mid-debounce.
+        _searchTimer.Stop();
+        _appliedSearch = SearchBox.Text.Trim();
+
+        if (!LoadNoteList(OpenNoteId())) return;
+
+        if (_current.NoteId == 0) return;   // a new, unsaved note has nothing on the server yet
+
+        Note? fresh;
+        try
+        {
+            fresh = Repository.Get(_current.NoteId);
+        }
+        catch (Exception ex)
+        {
+            ShowError("Could not re-read the open note", ex);
+            return;
+        }
+
+        if (fresh is null)
+        {
+            if (_isDirty)
+            {
+                // Keep the text: saving a deleted note already turns into an
+                // offer to save it as a new one.
+                MessageBox.Show(this,
+                    "The open note has been deleted on the other machine.\n\n" +
+                    "Your unsaved text is still in the editor - save it to keep it as a new note.",
+                    "DevNotes", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            MessageBox.Show(this,
+                "The open note has been deleted on the other machine.",
+                "DevNotes", MessageBoxButton.OK, MessageBoxImage.Information);
+            LoadIntoEditor(null);
+            return;
+        }
+
+        if (fresh.RowVer.AsSpan().SequenceEqual(_current.RowVer.AsSpan()))
+            return;   // unchanged on the server - leave the editor, caret and preview alone
+
+        if (_isDirty)
+        {
+            var (title, content) = ReadEditor();
+            try
+            {
+                ResolveConflict(title, content);
+            }
+            catch (Exception ex)
+            {
+                ShowError("Save failed - your text is still in the editor", ex);
+            }
+            return;
+        }
+
+        AdoptRefreshedNote(fresh);
+    }
+
+    /// <summary>
+    /// Takes a newer server copy of the open note without losing your place:
+    /// the caret and the preview's scroll position are kept (the caret is
+    /// clamped, in case the note got shorter).
+    /// </summary>
+    private void AdoptRefreshedNote(Note fresh)
+    {
+        var caret = SourceBox.CaretIndex;
+
+        _current = fresh;
+        _currentTags = fresh.Tags;
+        SetEditorText(fresh.Title, fresh.Content);
+        _isDirty = false;
+
+        SourceBox.CaretIndex = Math.Min(caret, SourceBox.Text.Length);
+
+        UpdateStatusBar();
+        _ = RenderPreviewAsync(preserveScroll: true);
     }
 
     private void SelectFirstListedNote()
@@ -458,6 +741,10 @@ public partial class MainWindow : Window
 
     private void LoadIntoEditor(Note? note)
     {
+        // Keep the preview's scroll only when this is the same note again; a
+        // different note should open at its top, not wherever the last one was.
+        var sameNote = note is not null && note.NoteId == _current.NoteId;
+
         SetEditorText(note?.Title ?? string.Empty, note?.Content ?? string.Empty);
 
         _current = note ?? NewBlankNote();
@@ -465,7 +752,7 @@ public partial class MainWindow : Window
         _isDirty = false;
 
         UpdateStatusBar();
-        _ = RenderPreviewAsync();
+        _ = RenderPreviewAsync(preserveScroll: sameNote);
     }
 
     /// <summary>
@@ -493,12 +780,18 @@ public partial class MainWindow : Window
 
     private void Save_Click(object sender, RoutedEventArgs e) => SaveNote();
 
-    private bool SaveNote()
+    /// <summary>The editor's title and body as they would be saved.</summary>
+    private (string Title, string Content) ReadEditor()
     {
         var title = (TitleBox.Text ?? string.Empty).Trim();
         if (title.Length == 0) title = "Untitled note";
 
-        var content = SourceBox.Text ?? string.Empty;
+        return (title, SourceBox.Text ?? string.Empty);
+    }
+
+    private bool SaveNote()
+    {
+        var (title, content) = ReadEditor();
 
         try
         {
@@ -595,6 +888,11 @@ public partial class MainWindow : Window
                 _isDirty = false;
                 UpdateStatusBar();
                 LoadNoteList(selectNoteId: theirs.NoteId);
+
+                // SetEditorText suppresses TextChanged, so the debounced render
+                // never fires - without this the preview keeps showing the
+                // text that was just discarded.
+                _ = RenderPreviewAsync();
                 return true;
 
             case ConflictChoice.Overwrite:
@@ -711,6 +1009,10 @@ public partial class MainWindow : Window
         // Which database these notes are coming from - two machines, and more
         // than one target once the connection manager is in play.
         StatusConnection.Text = ((App)Application.Current).ActiveProfile?.Describe() ?? string.Empty;
+
+        // How stale the list might be - the other machine does not push changes.
+        if (_listLoadedAt is { } loadedAt)
+            StatusConnection.Text += $"   |   Refreshed {loadedAt:HH:mm}";
 
         StatusRight.Text = _isDirty ? "Unsaved changes" : "Saved";
         StatusRight.Foreground = (Brush)FindResource(_isDirty ? "AccentBrush" : "SubtleTextBrush");

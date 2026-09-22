@@ -31,6 +31,13 @@
                 <MenuItem Header="E_xit" Click="Exit_Click" />
             </MenuItem>
             <MenuItem Header="_View">
+                <MenuItem Header="_Refresh from server"
+                          InputGestureText="F5"
+                          Click="Refresh_Click" />
+                <MenuItem Header="_Find notes"
+                          InputGestureText="Ctrl+F"
+                          Click="Find_Click" />
+                <Separator />
                 <MenuItem x:Name="ShowEditorMenuItem"
                           Header="_Show editor pane"
                           InputGestureText="Ctrl+E"
@@ -58,7 +65,12 @@
             </Border.OpacityMask>
             <StackPanel Orientation="Horizontal">
                 <Button Content="New" Padding="16,4" Margin="0,0,8,0" Click="NewNote_Click" />
-                <Button Content="Save" Padding="16,4" Margin="0,0,12,0" Click="Save_Click" />
+                <Button Content="Save" Padding="16,4" Margin="0,0,8,0" Click="Save_Click" />
+                <Button Content="Refresh"
+                        Padding="12,4"
+                        Margin="0,0,12,0"
+                        Click="Refresh_Click"
+                        ToolTip="Pull the latest notes from SQL Server. Unsaved changes are never discarded (F5)" />
                 <ToggleButton x:Name="EditorPaneToggle"
                               Content="Editor pane"
                               Padding="10,4"
@@ -69,7 +81,7 @@
                 <TextBlock x:Name="ToolbarNote"
                            VerticalAlignment="Center"
                            FontSize="11"
-                           Text="Ctrl+S saves. Ctrl+N new note. Ctrl+E shows or hides the editor."
+                           Text="Ctrl+S saves. Ctrl+N new note. Ctrl+F finds. F5 refreshes. Ctrl+E shows or hides the editor."
                            Foreground="{DynamicResource SubtleTextBrush}" />
             </StackPanel>
         </Border>
@@ -91,6 +103,47 @@
                            Margin="10,8,10,4"
                            FontWeight="SemiBold"
                            Foreground="{DynamicResource TextBrush}" />
+
+                <!-- Search. Lives in the list pane rather than the toolbar so it
+                     stays with the list if that becomes a category/tag tree. -->
+                <Grid DockPanel.Dock="Top" Margin="8,0,8,4">
+                    <TextBox x:Name="SearchBox"
+                             Padding="4,3,22,3"
+                             MaxLength="400"
+                             VerticalContentAlignment="Center"
+                             ToolTip="Every word must appear in the title or body, in any order. Use &quot;quotes&quot; for an exact phrase. Esc clears."
+                             TextChanged="SearchBox_TextChanged"
+                             PreviewKeyDown="SearchBox_PreviewKeyDown" />
+                    <!-- Placeholder; hit-test invisible so clicks reach the box. -->
+                    <TextBlock x:Name="SearchPlaceholder"
+                               Text="Search notes (Ctrl+F)"
+                               Margin="7,0,0,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               Foreground="{DynamicResource SubtleTextBrush}" />
+                    <Button x:Name="ClearSearchButton"
+                            Content="✕"
+                            Width="18"
+                            Height="18"
+                            Margin="0,0,2,0"
+                            Padding="0"
+                            FontSize="10"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Focusable="False"
+                            Visibility="Collapsed"
+                            ToolTip="Clear the search (Esc)"
+                            Click="ClearSearch_Click" />
+                </Grid>
+                <TextBlock x:Name="SearchStatus"
+                           DockPanel.Dock="Top"
+                           Margin="10,0,10,4"
+                           FontSize="11"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource SubtleTextBrush}" />
+
                 <ListBox x:Name="NoteList"
                          BorderThickness="0"
                          Background="Transparent"

@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Data.SqlClient;
 
@@ -23,31 +25,105 @@ public sealed class NoteRepository
     }
 
     /// <summary>
-    /// Note list, newest edit first. A leading-wildcard LIKE cannot use an
-    /// index, so this is a table scan - deliberate and fine for a few hundred
-    /// rows. Do not add full-text indexing.
+    /// Note list, newest edit first, optionally filtered by a search query and
+    /// a tag.
+    ///
+    /// The query is split into terms (whitespace-separated, or a "quoted
+    /// phrase") and a note matches only when <b>every</b> term appears in its
+    /// title or body, in any order - so <c>deploy iis</c> finds a note that
+    /// mentions both, wherever they are.
+    ///
+    /// A leading-wildcard LIKE cannot use an index, so this is a table scan -
+    /// deliberate and fine for a few hundred rows. Do not add full-text
+    /// indexing.
+    ///
+    /// Search is a flat filter over notes and returns summaries only; it knows
+    /// nothing about how the list pane groups them. A category/tag tree can be
+    /// built from this result on the client, so the search does not need to
+    /// change when the list does.
     /// </summary>
     public IReadOnlyList<NoteSummary> List(string? query, string? tag)
     {
-        const string sql = """
+        var terms = ParseSearchTerms(query);
+        var parameters = new DynamicParameters();
+        parameters.Add("tag", NormalizeTag(tag));
+
+        var sql = new StringBuilder("""
             SELECT n.NoteId, n.Title, n.EditedDate, n.EditedOn
               FROM Kat.DevNotes n
              WHERE n.IsDeleted = 0
-               AND (@q IS NULL OR n.Title LIKE '%' + @q + '%' OR n.Content LIKE '%' + @q + '%')
                AND (@tag IS NULL OR EXISTS (
                     SELECT 1 FROM Kat.DevNoteTags nt
                       JOIN Kat.Tags t ON t.TagId = nt.TagId
                      WHERE nt.NoteId = n.NoteId AND t.Name = @tag))
-             ORDER BY n.EditedDate DESC;
-            """;
+            """);
+
+        // One parameterised predicate per term - user text is only ever a
+        // parameter value, never part of the SQL.
+        for (var i = 0; i < terms.Count; i++)
+        {
+            sql.Append($"""
+
+                   AND (n.Title   COLLATE {SearchCollation} LIKE @q{i} ESCAPE '\'
+                     OR n.Content COLLATE {SearchCollation} LIKE @q{i} ESCAPE '\')
+                """);
+            parameters.Add($"q{i}", "%" + EscapeLike(terms[i]) + "%");
+        }
+
+        sql.Append("\n ORDER BY n.EditedDate DESC;");
 
         using var cn = new SqlConnection(_connectionString);
-        return cn.Query<NoteSummary>(sql, new
-        {
-            q = string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
-            tag = NormalizeTag(tag)
-        }).ToList();
+        return cn.Query<NoteSummary>(sql.ToString(), parameters).ToList();
     }
+
+    /// <summary>
+    /// Search is case- and accent-insensitive whatever the database collation.
+    /// The test container is case-insensitive, but the client database may not
+    /// be, and search must not quietly behave differently there. An explicit
+    /// collation on the column costs nothing extra: this is a scan regardless.
+    /// </summary>
+    private const string SearchCollation = "Latin1_General_100_CI_AI";
+
+    /// <summary>More terms than this are ignored - each one adds a predicate.</summary>
+    private const int MaxSearchTerms = 8;
+
+    /// <summary>Longer terms are clamped, well inside LIKE's pattern limit.</summary>
+    private const int MaxSearchTermLength = 100;
+
+    private static readonly Regex SearchTermPattern = new("\"([^\"]*)\"|(\\S+)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Splits a search query into terms: words separated by whitespace, or a
+    /// "quoted phrase" kept whole. A stray unmatched quote is dropped rather
+    /// than searched for. Duplicate terms are removed. Empty input gives no
+    /// terms, which lists every note.
+    /// </summary>
+    internal static IReadOnlyList<string> ParseSearchTerms(string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return Array.Empty<string>();
+
+        return SearchTermPattern.Matches(query)
+            .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value.Trim('"'))
+            .Select(t => t.Trim())
+            .Where(t => t.Length > 0)
+            .Select(t => t.Length > MaxSearchTermLength ? t[..MaxSearchTermLength] : t)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxSearchTerms)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Makes a term match literally. Without this, notes full of
+    /// <c>snake_case</c> identifiers and <c>[bracketed]</c> SQL names would
+    /// match the wrong things: in LIKE, <c>_</c> is any single character,
+    /// <c>%</c> is any run, and <c>[...]</c> is a character set. The escape
+    /// character itself is escaped first.
+    /// </summary>
+    internal static string EscapeLike(string term) => term
+        .Replace(@"\", @"\\")
+        .Replace("%", @"\%")
+        .Replace("_", @"\_")
+        .Replace("[", @"\[");
 
     /// <summary>A single note plus its tags, or null if it does not exist / is deleted.</summary>
     public Note? Get(int noteId)

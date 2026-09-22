@@ -97,10 +97,40 @@ Two implementation notes worth knowing:
   `highlight.min.js` is the common language bundle; the PowerShell grammar is not
   in it, so `highlight-powershell.min.js` is appended.
 
-Deferred to Phase 2 by design: search box, tag entry and filter UI, soft-delete
-UI, palette-driven CSS. The repository already takes query and tag parameters,
-so wiring those controls is a UI-only change. `NoteRepository.SoftDelete` and
-`ListTags` are implemented and validated but not yet called from the UI.
+## Search and refresh
+
+- **Search** (`Ctrl+F`, or **View -> Find notes**) sits at the top of the note
+  list and filters it as you type (250ms debounce, as the plan specifies).
+  Every word must appear in the title or body, in any order; `"quoted text"` is
+  an exact phrase. `Enter` searches immediately, `Down` moves into the results,
+  `Esc` clears. Characters such as `_`, `%` and `[` match literally, so
+  `user_id` and `[dbo]` find what they say. Matching is case- and
+  accent-insensitive via an explicit collation, so a case-sensitive client
+  database behaves the same as the container. Filtering never closes the open
+  note; the count line says when the open note is not among the results.
+- **Refresh** (`F5`, the toolbar button, or **View -> Refresh from server**)
+  re-reads the list, honouring the search, and re-reads the open note. Nothing
+  is pushed from the other machine, so the status bar shows when the list was
+  last refreshed. Refresh never discards unsaved work:
+  - the open note unchanged on the server - nothing happens, and the caret
+    and preview stay where they are;
+  - changed on the server, no local edits - the new version is taken, keeping
+    the caret and scroll position;
+  - changed on the server **with** local edits - the save-conflict dialog
+    (reload / overwrite / save as new / cancel) appears now, instead of at
+    the next save;
+  - deleted on the server - you are told; unsaved text is kept, so saving it
+    offers to keep it as a new note.
+
+Search returns a flat, filtered list of summaries and knows nothing about how
+the list pane presents them. A later category/tag tree can be built on the
+client from the same result, with matching branches expanded, and the search
+itself does not need to change. The note on that is in the code review.
+
+Still deferred to Phase 2 by design: tag entry and filter UI, soft-delete UI,
+palette-driven CSS. `List` already takes a tag parameter, so a tag filter is a
+UI-only change. `NoteRepository.SoftDelete` and `ListTags` are implemented but
+not yet called from the UI.
 
 ## Two things the container test cannot tell you
 

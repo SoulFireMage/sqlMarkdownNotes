@@ -360,7 +360,7 @@ Standard window chrome, custom palette. An afternoon.
 **Build and verify against a throwaway container first. Do not develop against the client's server.**
 
 ```bash
-docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=<throwaway-password>" \
+docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=YourStrong!Passw0rd" \
   -p 1433:1433 --name temp-sql \
   -d mcr.microsoft.com/mssql/server:2022-latest
 ```
@@ -369,7 +369,7 @@ Then create the database the app expects (the container starts with system datab
 
 ```bash
 docker exec -it temp-sql /opt/mssql-tools18/bin/sqlcmd \
-  -S localhost -U sa -P "<throwaway-password>" -C \
+  -S localhost -U sa -P "YourStrong!Passw0rd" -C \
   -Q "CREATE DATABASE DevNotes"
 ```
 

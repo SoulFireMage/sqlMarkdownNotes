@@ -27,6 +27,13 @@ public partial class App : Application
     {
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
+        // Nothing may end the app until the main window exists. Under the
+        // default (OnLastWindowClose) the first-run ConnectionDialog - or the
+        // connection manager offered after a failed start - counts as the last
+        // window, so closing it queues a shutdown that takes the main window
+        // down the moment it appears. Switched to OnMainWindowClose below.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
         _book = ConnectionStore.Load();
 
         // First run, or the stored file could not be read: create the first
@@ -55,7 +62,12 @@ public partial class App : Application
             return;
         }
 
-        new MainWindow().Show();
+        // Set explicitly: WPF makes the first Window ever created the
+        // MainWindow, which on first run is the ConnectionDialog.
+        var main = new MainWindow();
+        MainWindow = main;
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
+        main.Show();
     }
 
     /// <summary>
