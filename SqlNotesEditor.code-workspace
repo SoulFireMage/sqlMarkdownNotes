@@ -1,0 +1,16 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"name": "devnotes-shutdown-probe",
+			"path": "../Temp/devnotes-shutdown-probe"
+		},
+		{
+			"name": "devnotes-search-probe",
+			"path": "../Temp/devnotes-search-probe"
+		}
+	],
+	"settings": {}
+}
