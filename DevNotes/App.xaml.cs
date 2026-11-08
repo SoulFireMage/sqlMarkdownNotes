@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using DevNotes.Config;
 using DevNotes.Data;
+using DevNotes.Diagnostics;
 
 namespace DevNotes;
 
@@ -17,6 +18,12 @@ public partial class App : Application
     /// <summary>The connection string currently in use; null before the first activation.</summary>
     private string? _activeConnectionString;
 
+    /// <summary>
+    /// False until the main window is up. Before then there is no window to own
+    /// an error message (and no note text to reassure the user about).
+    /// </summary>
+    private bool _startupComplete;
+
     /// <summary>Ready to use once startup has completed.</summary>
     public NoteRepository Repository { get; private set; } = null!;
 
@@ -25,7 +32,11 @@ public partial class App : Application
 
     private void App_Startup(object sender, StartupEventArgs e)
     {
+        Log.StartSession();
+
         DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
         // Nothing may end the app until the main window exists. Under the
         // default (OnLastWindowClose) the first-run ConnectionDialog - or the
@@ -34,15 +45,39 @@ public partial class App : Application
         // down the moment it appears. Switched to OnMainWindowClose below.
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        try
+        {
+            StartUp();
+        }
+        catch (Exception ex)
+        {
+            // Without this, a startup failure reached OnDispatcherUnhandledException,
+            // which marked it handled - and with ShutdownMode still
+            // OnExplicitShutdown that left a process with no window that could
+            // only be ended from Task Manager.
+            Log.Error("Startup failed", ex);
+            ShowMessage(null,
+                "DevNotes could not start.\n\n" + ex.Message + LogHint(),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
+    }
+
+    private void StartUp()
+    {
         _book = ConnectionStore.Load();
+        Log.Info($"Loaded {_book.Profiles.Count} saved connection(s); active: {_book.Active?.Describe() ?? "(none)"}");
 
         // First run, or the stored file could not be read: create the first
         // profile through the same editor the manager uses.
         if (_book.Active is null)
         {
+            Log.Info("No usable active connection - showing the connection dialog");
+
             var editor = new ConnectionDialog();
             if (editor.ShowDialog() != true || editor.Profile is null)
             {
+                Log.Info("Connection dialog cancelled - exiting");
                 Shutdown();
                 return;
             }
@@ -58,6 +93,7 @@ public partial class App : Application
 
         if (!Activate(_book.Active!, owner: null))
         {
+            Log.Info("No connection could be activated - exiting");
             Shutdown();
             return;
         }
@@ -68,6 +104,9 @@ public partial class App : Application
         MainWindow = main;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         main.Show();
+
+        _startupComplete = true;
+        Log.Info("Startup complete");
     }
 
     /// <summary>
@@ -100,6 +139,10 @@ public partial class App : Application
     {
         while (true)
         {
+            // Describe() only - the connection string carries the password and
+            // the log is plain text.
+            Log.Info($"Activating \"{profile.Name}\" ({profile.Describe()})");
+
             var connectionString = profile.BuildConnectionString();
 
             try
@@ -118,6 +161,7 @@ public partial class App : Application
                 profile.LastError = null;
                 ConnectionStore.Save(_book);
 
+                Log.Info($"Connected to {profile.Describe()}");
                 return true;
             }
             catch (Exception ex)
@@ -125,15 +169,19 @@ public partial class App : Application
                 // Includes the "the login cannot create the schema" case, which
                 // container testing cannot catch: there sa is sysadmin, so DDL
                 // always succeeds.
-                profile.LastError = ex.Message;
-                ConnectionStore.Save(_book);
+                Log.Error($"Could not activate \"{profile.Name}\" ({profile.Describe()})", ex);
 
-                var answer = MessageBox.Show(
+                profile.LastError = ex.Message;
+                TrySaveBook();
+
+                // At startup there is no owner yet. MessageBox.Show(Window, ...)
+                // throws "Value cannot be null (Parameter 'window')" for a null
+                // owner, so ShowMessage picks the right overload.
+                var answer = ShowMessage(
                     owner,
                     $"DevNotes could not use \"{profile.Name}\" ({profile.Describe()}).\n\n" +
                     ex.Message +
                     "\n\nYes: try again.\nNo: open the connection manager.\nCancel: close DevNotes.",
-                    "DevNotes",
                     MessageBoxButton.YesNoCancel,
                     MessageBoxImage.Warning);
 
@@ -141,6 +189,8 @@ public partial class App : Application
 
                 if (answer == MessageBoxResult.No)
                 {
+                    // Owner is a dependency property, so assigning null is fine -
+                    // it is only MessageBox that rejects a null window.
                     var manager = new ConnectionManagerDialog(_book) { Owner = owner };
                     manager.ShowDialog();
 
@@ -155,15 +205,77 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// Saving the book inside the failure path must not raise a second
+    /// exception that hides the first - a read-only profile folder would
+    /// otherwise replace the real SQL error with an IO one.
+    /// </summary>
+    private void TrySaveBook()
+    {
+        try
+        {
+            ConnectionStore.Save(_book);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Could not save the connection book", ex);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="MessageBox.Show(Window, string, string, MessageBoxButton, MessageBoxImage)"/>
+    /// throws <see cref="ArgumentNullException"/> when the owner is null, so
+    /// the ownerless overload is used when there is no window to own it.
+    /// </summary>
+    private static MessageBoxResult ShowMessage(
+        Window? owner, string text, MessageBoxButton buttons, MessageBoxImage image) =>
+        owner is null
+            ? MessageBox.Show(text, "DevNotes", buttons, image)
+            : MessageBox.Show(owner, text, "DevNotes", buttons, image);
+
+    private static string LogHint() => $"\n\nDetails were written to:\n{Log.CurrentLogPath}";
+
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        MessageBox.Show(
-            "DevNotes hit an unexpected error. Your unsaved note text is still in the editor.\n\n" +
-            e.Exception.Message,
-            "DevNotes",
-            MessageBoxButton.OK,
-            MessageBoxImage.Error);
+        Log.Error(_startupComplete ? "Unhandled UI exception" : "Unhandled UI exception during startup", e.Exception);
+
+        try
+        {
+            // Before startup completes this can only come from a dialog running
+            // its own loop (the first-run ConnectionDialog, say) - that dialog
+            // stays open, so carrying on is right. A failure that escapes
+            // App_Startup itself is caught there and ends the app instead.
+            if (_startupComplete)
+            {
+                ShowMessage(MainWindow,
+                    "DevNotes hit an unexpected error. Your unsaved note text is still in the editor.\n\n" +
+                    e.Exception.Message + LogHint(),
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            else
+            {
+                ShowMessage(null,
+                    "DevNotes hit an unexpected error while starting.\n\n" + e.Exception.Message + LogHint(),
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        catch (Exception reportFailure)
+        {
+            Log.Error("Could not report an unhandled exception", reportFailure);
+        }
 
         e.Handled = true;
+    }
+
+    /// <summary>Non-UI threads. The runtime ends the process afterwards; this just records why.</summary>
+    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) =>
+        Log.Error($"Unhandled exception on a background thread (terminating: {e.IsTerminating})",
+            e.ExceptionObject as Exception);
+
+    /// <summary>A faulted fire-and-forget task nobody awaited, e.g. a preview render.</summary>
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        Log.Error("Unobserved task exception", e.Exception);
+        e.SetObserved();
     }
 }

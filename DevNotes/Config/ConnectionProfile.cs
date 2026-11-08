@@ -1,3 +1,4 @@
+using DevNotes.Diagnostics;
 using Microsoft.Data.SqlClient;
 using System.Text.Json.Serialization;
 
@@ -106,6 +107,7 @@ public sealed class ConnectionProfile
         }
         catch (Exception ex)
         {
+            Log.Warn($"Connection test failed for {profile.Describe()}", ex);
             message = $"Connection failed: {ex.Message}";
             return false;
         }

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DevNotes.Diagnostics;
 
 namespace DevNotes.Config;
 
@@ -77,9 +78,10 @@ public sealed class UserSettings
             settings.MigrateLegacyColumnWidths();
             return settings;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Corrupt or unreadable settings must never stop the app starting.
+            Log.Warn($"Could not read {ConfigPath} - using default settings", ex);
             return new UserSettings();
         }
     }
@@ -114,9 +116,10 @@ public sealed class UserSettings
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
             File.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, JsonOptions));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Losing window geometry is not worth interrupting the user for.
+            Log.Warn($"Could not save {ConfigPath}", ex);
         }
     }
 }

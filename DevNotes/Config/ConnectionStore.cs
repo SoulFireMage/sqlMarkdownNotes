@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DevNotes.Diagnostics;
 using Microsoft.Data.SqlClient;
 
 namespace DevNotes.Config;
@@ -46,7 +47,9 @@ public static class ConnectionStore
         catch (JsonException)
         {
             // Not JSON, so this file was written by the first build, which stored
-            // a bare connection string.
+            // a bare connection string. Not logged with the exception: its
+            // message can quote the decrypted text, which holds the password.
+            Log.Info("Stored connections are in the legacy format - migrating");
             return MigrateLegacyConnectionString(text);
         }
     }
@@ -86,8 +89,9 @@ public static class ConnectionStore
                 File.ReadAllBytes(ConfigPath), null, DataProtectionScope.CurrentUser);
             return Encoding.UTF8.GetString(plain);
         }
-        catch (CryptographicException)
+        catch (CryptographicException ex)
         {
+            Log.Warn($"Could not decrypt {ConfigPath} - the connection will be asked for again", ex);
             return null;   // profile changed or file corrupt - ask again
         }
     }
@@ -121,6 +125,8 @@ public static class ConnectionStore
         catch (ArgumentException)
         {
             // Unparseable - start clean rather than carrying a broken profile.
+            // The exception is not logged: it would echo the connection string.
+            Log.Warn("The legacy stored connection could not be parsed - starting clean");
         }
 
         return book;

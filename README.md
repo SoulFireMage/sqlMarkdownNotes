@@ -61,6 +61,22 @@ A file written by an earlier build held a bare connection string. It is detected
 on load and wrapped into a single profile named `Default`, so an existing setup
 keeps working without re-entering anything.
 
+## Diagnostics log
+
+Errors are written to `%LOCALAPPDATA%\DevNotes\Logs\devnotes-yyyyMMdd.log` -
+one plain-text file per day, kept for 14 days. Each entry has the full exception
+(type, stack trace, inner exceptions), not just the message the dialog shows, and
+every error dialog says where the file is.
+
+- Logged: startup and each connection attempt, connection/schema failures,
+  failed connection tests, preview (WebView2) failures, every error the main
+  window reports, and anything unhandled - UI thread, background threads and
+  unobserved tasks.
+- Never logged: passwords or connection strings. Targets are identified as
+  `server\database` (`ConnectionProfile.Describe()`). Keep it that way - the log
+  is not encrypted.
+- Logging never throws; a log that cannot be written is skipped silently.
+
 ## What is here
 
 - `Data/Schema.cs` - idempotent DDL bootstrap, split on `GO` (which is not

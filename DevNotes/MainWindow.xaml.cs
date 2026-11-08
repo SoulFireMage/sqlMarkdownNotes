@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using DevNotes.Config;
 using DevNotes.Data;
+using DevNotes.Diagnostics;
 using DevNotes.Rendering;
 using Microsoft.Web.WebView2.Core;
 
@@ -263,10 +264,11 @@ public partial class MainWindow : Window
                 await PreviewView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                     MarkdownRenderer.PreviewScript);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // Highlighting is decoration. Without it the preview is plain but
                 // still correct, so it must never fail initialisation.
+                Log.Warn("Syntax highlighting could not be registered", ex);
             }
 
             _isWebViewReady = true;
@@ -274,6 +276,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            Log.Error("The preview (WebView2) could not be initialised", ex);
+
             _isWebViewReady = false;
             PreviewView.Visibility = Visibility.Collapsed;
             PreviewFallback.Visibility = Visibility.Visible;
@@ -342,10 +346,11 @@ public partial class MainWindow : Window
 
             await SetPreviewScrollTopAsync(scrollTop);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // A failed render must never take the editor down; the next
             // keystroke will try again.
+            Log.Warn("Preview render failed", ex);
         }
     }
 
@@ -1020,8 +1025,10 @@ public partial class MainWindow : Window
 
     private void ShowError(string what, Exception ex)
     {
-        MessageBox.Show(this, $"{what}.\n\n{ex.Message}", "DevNotes",
-            MessageBoxButton.OK, MessageBoxImage.Warning);
+        Log.Error(what, ex);
+
+        MessageBox.Show(this, $"{what}.\n\n{ex.Message}\n\nDetails were written to:\n{Log.CurrentLogPath}",
+            "DevNotes", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     // ---------------------------------------------------------------------
