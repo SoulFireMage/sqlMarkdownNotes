@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using DevNotes.Config;
 using DevNotes.Data;
 using DevNotes.Diagnostics;
+using DevNotes.Folders;
 using DevNotes.Rendering;
 using Microsoft.Web.WebView2.Core;
 
@@ -52,6 +53,7 @@ public partial class MainWindow : Window
     private bool _suppressChangeTracking;   // set while the editor text is assigned programmatically
     private bool _isRefreshingList;         // set while ItemsSource / SelectedItem are being set
     private bool _isWebViewReady;
+    private bool _previewIsStale;            // a render was skipped while the preview was hidden
     private bool _isSyncingEditorPaneToggle;  // set while the menu/toolbar toggle state is assigned
 
     private const double EditorColumnMinWidth = 220;
@@ -63,7 +65,9 @@ public partial class MainWindow : Window
 
         _settings = UserSettings.Load();
         ApplySettings();
-        SetEditorPaneVisible(_settings.EditorPaneVisible);
+        ApplyPaneVisibility();
+        InitialiseFolderPane();
+        InitialiseFormatBar();
 
         _previewTimer = new DispatcherTimer { Interval = PreviewDebounce };
         _previewTimer.Tick += PreviewTimer_Tick;
@@ -79,12 +83,14 @@ public partial class MainWindow : Window
 
     private NoteRepository Repository => ((App)Application.Current).Repository;
 
-    private static Note NewBlankNote() => new()
+    /// <param name="folderId">Where the note will be filed when it is first saved.</param>
+    private static Note NewBlankNote(int? folderId = null) => new()
     {
         NoteId = 0,
         Title = string.Empty,
         Content = string.Empty,
-        RowVer = Array.Empty<byte>()
+        RowVer = Array.Empty<byte>(),
+        FolderId = folderId
     };
 
     // ---------------------------------------------------------------------
@@ -113,7 +119,28 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (e.KeyboardDevice.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            if (e.Key == Key.N)
+            {
+                e.Handled = true;
+                OpenTemplates();
+            }
+            else if (e.Key == Key.C)
+            {
+                e.Handled = true;
+                CopyNoteForClaude();
+            }
+            return;
+        }
+
         if (e.KeyboardDevice.Modifiers != ModifierKeys.Control) return;
+
+        if (SourceBox.IsKeyboardFocused && HandleFormatShortcut(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key == Key.F)
         {
@@ -128,97 +155,124 @@ public partial class MainWindow : Window
         else if (e.Key == Key.N)
         {
             e.Handled = true;
-            StartNewNote();
+            _ = StartNewNote();
         }
         else if (e.Key == Key.E)
         {
             e.Handled = true;
             SetEditorPaneVisible(!_settings.EditorPaneVisible);
         }
+        else if (e.Key == Key.P)
+        {
+            e.Handled = true;
+            SetPreviewPaneVisible(!_settings.PreviewPaneVisible);
+        }
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
     // ---------------------------------------------------------------------
-    // Editor pane: show / hide
+    // Editor and preview panes: show / hide
     // ---------------------------------------------------------------------
 
     private void ShowEditor_Click(object sender, RoutedEventArgs e) =>
         SetEditorPaneVisible(ShowEditorMenuItem.IsChecked);
 
+    private void ShowPreview_Click(object sender, RoutedEventArgs e) =>
+        SetPreviewPaneVisible(ShowPreviewMenuItem.IsChecked);
+
     private void EditorPaneToggle_Checked(object sender, RoutedEventArgs e)
     {
-        if (_isSyncingEditorPaneToggle) return;
-
-        SetEditorPaneVisible(true);
+        if (!_isSyncingEditorPaneToggle) SetEditorPaneVisible(true);
     }
 
     private void EditorPaneToggle_Unchecked(object sender, RoutedEventArgs e)
     {
-        if (_isSyncingEditorPaneToggle) return;
+        if (!_isSyncingEditorPaneToggle) SetEditorPaneVisible(false);
+    }
 
-        SetEditorPaneVisible(false);
+    private void PreviewPaneToggle_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_isSyncingEditorPaneToggle) SetPreviewPaneVisible(true);
+    }
+
+    private void PreviewPaneToggle_Unchecked(object sender, RoutedEventArgs e)
+    {
+        if (!_isSyncingEditorPaneToggle) SetPreviewPaneVisible(false);
     }
 
     /// <summary>
     /// Shows or hides the title/markdown editor pane, leaving the note list and
     /// the rendered preview - the read-only "just show me the output" view.
+    /// Hiding it while the preview is hidden brings the preview back: one of
+    /// the two is always on screen.
     /// </summary>
     private void SetEditorPaneVisible(bool visible)
     {
         _settings.EditorPaneVisible = visible;
-        ApplyEditorPaneVisibility();
+        if (!visible) _settings.PreviewPaneVisible = true;
+        ApplyPaneVisibility();
+    }
 
-        // Keep the menu item and the toolbar toggle in step. Assigning IsChecked
-        // raises the toggle's events, so they are suppressed around it.
+    /// <summary>
+    /// Shows or hides the rendered preview, leaving the raw markdown - for when
+    /// it is the source you need to read. Same one-always-visible rule.
+    /// </summary>
+    private void SetPreviewPaneVisible(bool visible)
+    {
+        _settings.PreviewPaneVisible = visible;
+        if (!visible) _settings.EditorPaneVisible = true;
+        ApplyPaneVisibility();
+    }
+
+    private void ApplyPaneVisibility()
+    {
+        var editor = _settings.EditorPaneVisible;
+        var preview = _settings.PreviewPaneVisible || !editor;
+        var (listRatio, sourceRatio, previewRatio) = _settings.ColumnRatios();
+
+        // A hidden pane's share of the width goes to the pane that is left; the
+        // note list keeps the size it had. Collapsed as well as zero-width: a
+        // zero-width TextBox would still be a tab stop and reachable by screen
+        // readers, and a hidden WebView2 window must not paint.
+        ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
+
+        SourcePane.Visibility = editor ? Visibility.Visible : Visibility.Collapsed;
+        SourceColumn.MinWidth = editor ? EditorColumnMinWidth : 0;   // or the column cannot reach zero
+        SourceColumn.Width = editor
+            ? new GridLength(preview ? sourceRatio : sourceRatio + previewRatio, GridUnitType.Star)
+            : new GridLength(0);
+
+        PreviewPane.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
+        PreviewColumn.MinWidth = preview ? EditorColumnMinWidth : 0;
+        PreviewColumn.Width = preview
+            ? new GridLength(editor ? previewRatio : sourceRatio + previewRatio, GridUnitType.Star)
+            : new GridLength(0);
+
+        // The list splitter resizes list against editor, so it goes with the
+        // editor; the middle splitter only makes sense with both panes up.
+        ListSplitterColumn.Width = new GridLength(editor ? SplitterWidth : 0);
+        ListSplitter.Visibility = editor ? Visibility.Visible : Visibility.Collapsed;
+        SourceSplitterColumn.Width = new GridLength(editor && preview ? SplitterWidth : 0);
+        SourceSplitter.Visibility = editor && preview ? Visibility.Visible : Visibility.Collapsed;
+
+        // Keep the menu items and toolbar toggles in step. Assigning IsChecked
+        // raises the toggles' events, so they are suppressed around it.
         _isSyncingEditorPaneToggle = true;
         try
         {
-            ShowEditorMenuItem.IsChecked = visible;
-            EditorPaneToggle.IsChecked = visible;
+            ShowEditorMenuItem.IsChecked = editor;
+            EditorPaneToggle.IsChecked = editor;
+            ShowPreviewMenuItem.IsChecked = preview;
+            PreviewPaneToggle.IsChecked = preview;
         }
         finally
         {
             _isSyncingEditorPaneToggle = false;
         }
-    }
 
-    private void ApplyEditorPaneVisibility()
-    {
-        var (listRatio, sourceRatio, previewRatio) = _settings.ColumnRatios();
-
-        if (_settings.EditorPaneVisible)
-        {
-            SourcePane.Visibility = Visibility.Visible;
-
-            ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
-            SourceColumn.MinWidth = EditorColumnMinWidth;
-            SourceColumn.Width = new GridLength(sourceRatio, GridUnitType.Star);
-            PreviewColumn.Width = new GridLength(previewRatio, GridUnitType.Star);
-
-            ListSplitterColumn.Width = new GridLength(SplitterWidth);
-            SourceSplitterColumn.Width = new GridLength(SplitterWidth);
-            ListSplitter.Visibility = Visibility.Visible;
-            SourceSplitter.Visibility = Visibility.Visible;
-            return;
-        }
-
-        // Hidden: collapse the editor and both splitters. The editor's share of
-        // the width goes to the preview, because that is what the reader came
-        // for; the note list keeps the size it had.
-        ListColumn.Width = new GridLength(listRatio, GridUnitType.Star);
-        SourceColumn.MinWidth = 0;                      // or the column cannot reach zero
-        SourceColumn.Width = new GridLength(0);
-        PreviewColumn.Width = new GridLength(sourceRatio + previewRatio, GridUnitType.Star);
-
-        // Collapsed as well as zero-width: a zero-width TextBox would still be a
-        // tab stop and would still be reachable by screen readers.
-        SourcePane.Visibility = Visibility.Collapsed;
-
-        ListSplitterColumn.Width = new GridLength(0);
-        SourceSplitterColumn.Width = new GridLength(0);
-        ListSplitter.Visibility = Visibility.Collapsed;   // it would resize the hidden editor
-        SourceSplitter.Visibility = Visibility.Collapsed;
+        // Renders are skipped while the preview is hidden; catch up on showing it.
+        if (preview && _previewIsStale) _ = RenderPreviewAsync();
     }
 
     // ---------------------------------------------------------------------
@@ -271,6 +325,9 @@ public partial class MainWindow : Window
                 Log.Warn("Syntax highlighting could not be registered", ex);
             }
 
+            // Clicks on task checkboxes in the preview come back as messages.
+            PreviewView.CoreWebView2.WebMessageReceived += PreviewView_WebMessageReceived;
+
             _isWebViewReady = true;
             await RenderPreviewAsync();
         }
@@ -308,6 +365,7 @@ public partial class MainWindow : Window
     private async void PreviewTimer_Tick(object? sender, EventArgs e)
     {
         _previewTimer.Stop();
+        UpdateTaskProgress();
         await RenderPreviewAsync();
     }
 
@@ -319,10 +377,25 @@ public partial class MainWindow : Window
     {
         if (!_isWebViewReady) return;
 
+        // Hidden: nothing to paint. Remember to render when it is shown again.
+        if (PreviewPane.Visibility != Visibility.Visible)
+        {
+            _previewIsStale = true;
+            return;
+        }
+
+        _previewIsStale = false;
+
         try
         {
             var scrollTop = preserveScroll ? await GetPreviewScrollTopAsync() : 0;
-            var html = MarkdownRenderer.Render(SourceBox.Text);
+            var source = SourceBox.Text;
+            var rendered = MarkdownRenderer.Render(source);
+            var html = rendered.Html;
+
+            // What the preview's checkboxes refer to - see PreviewView_WebMessageReceived.
+            _renderedSource = source;
+            _renderedTaskLines = rendered.TaskLines;
 
             var navigated = new TaskCompletionSource();
             void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs args)
@@ -401,16 +474,34 @@ public partial class MainWindow : Window
     private bool LoadNoteList(int? selectNoteId)
     {
         IReadOnlyList<NoteSummary> items;
+        IReadOnlyList<Folder> folders;
         try
         {
             // Tag filtering is still Phase 2; the repository already takes it.
             items = Repository.List(_appliedSearch, null);
+            folders = Repository.ListFolders();
         }
         catch (Exception ex)
         {
             ShowError("Could not load the note list", ex);
             return false;
         }
+
+        _listLoadedAt = DateTime.Now;
+        _searchedNotes = items;
+        _folders = folders;
+        RebuildFolderTree();
+        ShowNotesInSelectedFolder(selectNoteId);
+        return true;
+    }
+
+    /// <summary>
+    /// Fills the note list from the last server read, narrowed to the folder
+    /// selected in the tree. No round trip - picking a folder is instant.
+    /// </summary>
+    private void ShowNotesInSelectedFolder(int? selectNoteId)
+    {
+        var items = NotesInSelectedFolder();
 
         _isRefreshingList = true;
         try
@@ -428,10 +519,8 @@ public partial class MainWindow : Window
         if (NoteList.SelectedItem is not null)
             NoteList.ScrollIntoView(NoteList.SelectedItem);
 
-        _listLoadedAt = DateTime.Now;
         UpdateSearchStatus(items);
         UpdateStatusBar();
-        return true;
     }
 
     private IReadOnlyList<NoteSummary> ListedNotes =>
@@ -554,10 +643,14 @@ public partial class MainWindow : Window
 
         var text = items.Count switch
         {
-            0 => "No notes match.",
-            1 => "1 note matches.",
-            _ => $"{items.Count} notes match."
+            0 => "No notes match",
+            1 => "1 note matches",
+            _ => $"{items.Count} notes match"
         };
+
+        // Search is scoped to the selected folder (and its subfolders).
+        var folder = SelectedFolderNode();
+        text += folder is null || folder.Kind == FolderNodeKind.All ? "." : $" in {folder.Path}.";
 
         if (_current.NoteId != 0 && items.All(i => i.NoteId != _current.NoteId))
             text += " The open note is not among them.";
@@ -752,7 +845,8 @@ public partial class MainWindow : Window
 
         SetEditorText(note?.Title ?? string.Empty, note?.Content ?? string.Empty);
 
-        _current = note ?? NewBlankNote();
+        // A new note is filed in whichever folder is selected when it is started.
+        _current = note ?? NewBlankNote(FolderForNewNote());
         _currentTags = _current.Tags;
         _isDirty = false;
 
@@ -777,6 +871,8 @@ public partial class MainWindow : Window
         {
             _suppressChangeTracking = false;
         }
+
+        UpdateTaskProgress();
     }
 
     // ---------------------------------------------------------------------
@@ -834,7 +930,9 @@ public partial class MainWindow : Window
 
     private bool SaveAsNewNote(string title, string content)
     {
-        var newNoteId = Repository.Create(title, content, _machineName, _currentTags);
+        // A new note goes in the folder chosen when it was started; "save as
+        // new" from a conflict files the copy alongside the original.
+        var newNoteId = Repository.Create(title, content, _machineName, _currentTags, _current.FolderId);
 
         AdoptServerState(newNoteId);
         LoadNoteList(selectNoteId: newNoteId);
@@ -934,11 +1032,12 @@ public partial class MainWindow : Window
     // Commands
     // ---------------------------------------------------------------------
 
-    private void NewNote_Click(object sender, RoutedEventArgs e) => StartNewNote();
+    private void NewNote_Click(object sender, RoutedEventArgs e) => _ = StartNewNote();
 
-    private void StartNewNote()
+    /// <returns>False if the user cancelled at the unsaved-changes prompt.</returns>
+    private bool StartNewNote()
     {
-        if (!ConfirmDiscardOrSave()) return;
+        if (!ConfirmDiscardOrSave()) return false;
 
         _isRefreshingList = true;
         try
@@ -951,6 +1050,7 @@ public partial class MainWindow : Window
         }
 
         LoadIntoEditor(null);
+        return true;
     }
 
     private void Connections_Click(object sender, RoutedEventArgs e)
@@ -1005,9 +1105,12 @@ public partial class MainWindow : Window
     {
         // Attribution is by machine, not user. Timestamps are stored UTC and
         // shown in local time.
+        var folder = FolderPath(_current.FolderId);
         StatusLeft.Text = _current.NoteId == 0
-            ? $"Machine: {_machineName}   |   New note, not saved yet"
+            ? $"Machine: {_machineName}   |   New note, not saved yet" +
+              (folder is null ? string.Empty : $" - will be filed in {folder}")
             : $"Machine: {_machineName}" +
+              (folder is null ? string.Empty : $"   |   In {folder}") +
               $"   |   Created {Timestamps.Format(_current.CreatedDate)} on {_current.CreatedOn}" +
               $"   |   Last edited {Timestamps.Format(_current.EditedDate)} on {_current.EditedOn}";
 
@@ -1076,10 +1179,10 @@ public partial class MainWindow : Window
         // Store proportions rather than pixels; the columns are star-sized, so
         // these are what the layout actually needs to be restored to.
         //
-        // Only while the editor pane is visible: hidden, the source column is
+        // Only while both panes are visible: with one hidden its column is
         // zero-width, and storing that would lose the split the user had chosen
-        // once they show the editor again.
-        if (_settings.EditorPaneVisible)
+        // once both are shown again.
+        if (_settings.EditorPaneVisible && _settings.PreviewPaneVisible)
         {
             var paneWidth = ListColumn.ActualWidth + SourceColumn.ActualWidth + PreviewColumn.ActualWidth;
             if (paneWidth > 0)
@@ -1089,6 +1192,8 @@ public partial class MainWindow : Window
                 _settings.PreviewColumnRatio = PreviewColumn.ActualWidth / paneWidth;
             }
         }
+
+        CaptureFolderPaneSettings();
 
         _settings.Save();
     }

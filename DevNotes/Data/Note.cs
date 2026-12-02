@@ -28,6 +28,13 @@ public sealed class Note
     /// <summary>The 8-byte <c>ROWVERSION</c>. Dapper maps varbinary(8) to byte[] directly.</summary>
     public byte[] RowVer { get; set; } = Array.Empty<byte>();
 
+    /// <summary>
+    /// The folder the note is filed in; null when unfiled. Not covered by
+    /// <see cref="RowVer"/> - filing lives in its own table - and never written
+    /// by a save; it is read so "save as new" can file the copy alongside.
+    /// </summary>
+    public int? FolderId { get; set; }
+
     /// <summary>Tag names, already lower-cased. Populated by a second query in <see cref="NoteRepository.Get"/>.</summary>
     public IReadOnlyList<string> Tags { get; set; } = Array.Empty<string>();
 }

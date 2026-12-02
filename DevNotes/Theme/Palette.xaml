@@ -26,6 +26,9 @@
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}" />
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
 
+    <!-- Folder tree: the folder a note or folder is being dragged onto. -->
+    <SolidColorBrush x:Key="DropTargetBrush" Color="#FFDCE8F7" />
+
     <!-- Source pane editor font - monospace, but resolved with a fallback chain. -->
     <FontFamily x:Key="EditorFontFamily">Cascadia Mono,Consolas,Courier New</FontFamily>
 

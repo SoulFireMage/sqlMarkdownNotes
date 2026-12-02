@@ -15,7 +15,7 @@ namespace DevNotes.Data;
 public static class Schema
 {
     /// <summary>The schema version this build of the app expects.</summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 3;
 
     /// <summary>
     /// Creation blocks. Every statement is guarded by an IF NOT EXISTS, so
@@ -77,12 +77,71 @@ public static class Schema
     /// <summary>
     /// Numbered migration blocks. Adding a column later means appending a block
     /// here and bumping <see cref="CurrentVersion"/> - not a manual production
-    /// job. The runner is deliberately kept even though there is only one block.
+    /// job.
     /// Each block must be safe to run more than once.
     /// </summary>
     private static readonly (int Version, string Script)[] Migrations =
     {
-        (1, "UPDATE Kat.SchemaVersion SET Version = 1 WHERE Version < 1;")
+        (1, "UPDATE Kat.SchemaVersion SET Version = 1 WHERE Version < 1;"),
+
+        // Folders. The note-to-folder link is its own table rather than a
+        // column on Kat.DevNotes, for two reasons: it needs no ALTER of the main
+        // table, and moving a note between folders does not touch the note's
+        // row - so it does not change RowVer, and filing a note on one machine
+        // never makes the other machine's next save of it report a conflict.
+        // Only the CREATEs need DDL rights, and they run only when the tables
+        // are missing, so a login without DDL rights is fine once a DBA has run
+        // this block by hand (it is in the README).
+        (2, """
+            IF NOT EXISTS (SELECT 1 FROM sys.tables t
+                           JOIN sys.schemas s ON s.schema_id = t.schema_id
+                           WHERE s.name = 'Kat' AND t.name = 'Folders')
+            BEGIN
+                CREATE TABLE Kat.Folders (
+                    FolderId       INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Folders PRIMARY KEY,
+                    ParentFolderId INT               NULL     CONSTRAINT FK_Folders_Parent REFERENCES Kat.Folders(FolderId),
+                    Name           NVARCHAR(100)     NOT NULL,
+                    CreatedDate    DATETIME2(0)      NOT NULL CONSTRAINT DF_Folders_Created DEFAULT SYSUTCDATETIME(),
+                    CreatedOn      NVARCHAR(100)     NOT NULL
+                );
+                CREATE INDEX IX_Folders_ParentFolderId ON Kat.Folders (ParentFolderId);
+            END;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.tables t
+                           JOIN sys.schemas s ON s.schema_id = t.schema_id
+                           WHERE s.name = 'Kat' AND t.name = 'DevNoteFolders')
+            BEGIN
+                CREATE TABLE Kat.DevNoteFolders (
+                    NoteId   INT NOT NULL CONSTRAINT PK_DevNoteFolders PRIMARY KEY
+                                          CONSTRAINT FK_DevNoteFolders_Note REFERENCES Kat.DevNotes(NoteId),
+                    FolderId INT NOT NULL CONSTRAINT FK_DevNoteFolders_Folder REFERENCES Kat.Folders(FolderId)
+                );
+                CREATE INDEX IX_DevNoteFolders_FolderId ON Kat.DevNoteFolders (FolderId);
+            END;
+
+            UPDATE Kat.SchemaVersion SET Version = 2 WHERE Version < 2;
+            """),
+
+        // Templates: named markdown, kept per database. Standalone - nothing
+        // references it - so it can be dropped without touching notes.
+        (3, """
+            IF NOT EXISTS (SELECT 1 FROM sys.tables t
+                           JOIN sys.schemas s ON s.schema_id = t.schema_id
+                           WHERE s.name = 'Kat' AND t.name = 'NoteTemplates')
+            BEGIN
+                CREATE TABLE Kat.NoteTemplates (
+                    TemplateId  INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_NoteTemplates PRIMARY KEY,
+                    Name        NVARCHAR(100)     NOT NULL CONSTRAINT UQ_NoteTemplates_Name UNIQUE,
+                    Content     NVARCHAR(MAX)     NOT NULL,
+                    CreatedDate DATETIME2(0)      NOT NULL CONSTRAINT DF_NoteTemplates_Created DEFAULT SYSUTCDATETIME(),
+                    CreatedOn   NVARCHAR(100)     NOT NULL,
+                    EditedDate  DATETIME2(0)      NOT NULL CONSTRAINT DF_NoteTemplates_Edited  DEFAULT SYSUTCDATETIME(),
+                    EditedOn    NVARCHAR(100)     NOT NULL
+                );
+            END;
+
+            UPDATE Kat.SchemaVersion SET Version = 3 WHERE Version < 3;
+            """)
     };
 
     /// <summary>

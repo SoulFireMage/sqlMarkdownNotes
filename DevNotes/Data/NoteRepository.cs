@@ -40,7 +40,8 @@ public sealed class NoteRepository
     /// Search is a flat filter over notes and returns summaries only; it knows
     /// nothing about how the list pane groups them. A category/tag tree can be
     /// built from this result on the client, so the search does not need to
-    /// change when the list does.
+    /// change when the list does. The folder tree is exactly that: each summary
+    /// carries its <c>FolderId</c> and the list pane filters on the client.
     /// </summary>
     public IReadOnlyList<NoteSummary> List(string? query, string? tag)
     {
@@ -49,8 +50,9 @@ public sealed class NoteRepository
         parameters.Add("tag", NormalizeTag(tag));
 
         var sql = new StringBuilder("""
-            SELECT n.NoteId, n.Title, n.EditedDate, n.EditedOn
+            SELECT n.NoteId, n.Title, n.EditedDate, n.EditedOn, nf.FolderId
               FROM Kat.DevNotes n
+              LEFT JOIN Kat.DevNoteFolders nf ON nf.NoteId = n.NoteId
              WHERE n.IsDeleted = 0
                AND (@tag IS NULL OR EXISTS (
                     SELECT 1 FROM Kat.DevNoteTags nt
@@ -129,9 +131,11 @@ public sealed class NoteRepository
     public Note? Get(int noteId)
     {
         const string sql = """
-            SELECT NoteId, Title, Content, CreatedDate, CreatedOn, EditedDate, EditedOn, RowVer
-              FROM Kat.DevNotes
-             WHERE NoteId = @noteId AND IsDeleted = 0;
+            SELECT n.NoteId, n.Title, n.Content, n.CreatedDate, n.CreatedOn, n.EditedDate, n.EditedOn, n.RowVer,
+                   nf.FolderId
+              FROM Kat.DevNotes n
+              LEFT JOIN Kat.DevNoteFolders nf ON nf.NoteId = n.NoteId
+             WHERE n.NoteId = @noteId AND n.IsDeleted = 0;
             """;
 
         using var cn = new SqlConnection(_connectionString);
@@ -150,8 +154,12 @@ public sealed class NoteRepository
         return note;
     }
 
-    /// <summary>Inserts a new note and its tags in one transaction. Returns the new NoteId.</summary>
-    public int Create(string title, string content, string machine, IEnumerable<string> tags)
+    /// <summary>
+    /// Inserts a new note, its tags and its folder in one transaction. Returns
+    /// the new NoteId. If the folder has been deleted meanwhile (on the other
+    /// machine) the note is saved unfiled rather than failing the save.
+    /// </summary>
+    public int Create(string title, string content, string machine, IEnumerable<string> tags, int? folderId = null)
     {
         const string sql = """
             INSERT INTO Kat.DevNotes (Title, Content, CreatedOn, EditedOn)
@@ -165,6 +173,7 @@ public sealed class NoteRepository
 
         var noteId = cn.ExecuteScalar<int>(sql, new { title, content, machine }, tx);
         ReplaceTags(cn, tx, noteId, tags);
+        if (folderId is not null) FileNote(cn, tx, noteId, folderId.Value);
 
         tx.Commit();
         return noteId;
@@ -243,6 +252,315 @@ public sealed class NoteRepository
     {
         using var cn = new SqlConnection(_connectionString);
         return cn.Query<string>("SELECT Name FROM Kat.Tags ORDER BY Name;").ToList();
+    }
+
+    // ---------------------------------------------------------------------
+    // Folders
+    //
+    // Two trusted authors, sequential use: folder edits are last-writer-wins,
+    // with no RowVer. The guards that matter are structural - a folder can
+    // never be moved inside itself, and deleting a folder never deletes notes.
+    // ---------------------------------------------------------------------
+
+    public const int MaxFolderNameLength = 100;   // Kat.Folders.Name is NVARCHAR(100)
+
+    /// <summary>Every folder, flat. The tree is built on the client.</summary>
+    public IReadOnlyList<Folder> ListFolders()
+    {
+        using var cn = new SqlConnection(_connectionString);
+        return cn.Query<Folder>(
+            "SELECT FolderId, ParentFolderId, Name FROM Kat.Folders ORDER BY Name;").ToList();
+    }
+
+    /// <summary>
+    /// Creates a folder under <paramref name="parentFolderId"/> (null = top
+    /// level) and returns its id. Fails if the parent no longer exists.
+    /// </summary>
+    public int CreateFolder(string name, int? parentFolderId, string machine)
+    {
+        name = NormalizeFolderName(name);
+
+        using var cn = new SqlConnection(_connectionString);
+        var id = cn.ExecuteScalar<int?>("""
+            INSERT INTO Kat.Folders (ParentFolderId, Name, CreatedOn)
+            OUTPUT INSERTED.FolderId
+            SELECT @parentFolderId, @name, @machine
+             WHERE @parentFolderId IS NULL
+                OR EXISTS (SELECT 1 FROM Kat.Folders WHERE FolderId = @parentFolderId);
+            """, new { parentFolderId, name, machine });
+
+        return id ?? throw FolderGone();
+    }
+
+    public void RenameFolder(int folderId, string name)
+    {
+        name = NormalizeFolderName(name);
+
+        using var cn = new SqlConnection(_connectionString);
+        var affected = cn.Execute(
+            "UPDATE Kat.Folders SET Name = @name WHERE FolderId = @folderId;", new { folderId, name });
+
+        if (affected == 0) throw FolderGone();
+    }
+
+    /// <summary>
+    /// Moves a folder (and everything in it) under <paramref name="newParentFolderId"/>,
+    /// or to the top level when that is null. Refuses to move a folder into
+    /// itself or one of its own subfolders - checked here, against the live
+    /// tree, not only in the UI.
+    /// </summary>
+    public void MoveFolder(int folderId, int? newParentFolderId)
+    {
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        if (newParentFolderId is not null)
+        {
+            // Walk up from the proposed parent; meeting the folder being moved
+            // means the move would make a cycle. MAXRECURSION 0 is safe because
+            // the existing tree is acyclic - this check is what keeps it so.
+            var wouldCycle = cn.ExecuteScalar<int>("""
+                WITH Ancestors AS (
+                    SELECT FolderId, ParentFolderId FROM Kat.Folders WHERE FolderId = @newParentFolderId
+                    UNION ALL
+                    SELECT f.FolderId, f.ParentFolderId
+                      FROM Kat.Folders f
+                      JOIN Ancestors a ON f.FolderId = a.ParentFolderId
+                )
+                SELECT COUNT(*) FROM Ancestors WHERE FolderId = @folderId
+                OPTION (MAXRECURSION 0);
+                """, new { folderId, newParentFolderId }, tx) > 0;
+
+            if (wouldCycle)
+                throw new InvalidOperationException("A folder cannot be moved into itself or one of its own subfolders.");
+
+            var parentExists = cn.ExecuteScalar<int>(
+                "SELECT COUNT(*) FROM Kat.Folders WHERE FolderId = @newParentFolderId;",
+                new { newParentFolderId }, tx) > 0;
+            if (!parentExists) throw FolderGone();
+        }
+
+        var affected = cn.Execute(
+            "UPDATE Kat.Folders SET ParentFolderId = @newParentFolderId WHERE FolderId = @folderId;",
+            new { folderId, newParentFolderId }, tx);
+        if (affected == 0) throw FolderGone();
+
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Deletes a folder. Nothing inside it is lost: its notes and subfolders
+    /// move up to its parent (or to Unfiled / the top level). Deleting a folder
+    /// that is already gone is a no-op.
+    /// </summary>
+    public void DeleteFolder(int folderId)
+    {
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        var folder = cn.QuerySingleOrDefault<Folder>(
+            "SELECT FolderId, ParentFolderId, Name FROM Kat.Folders WHERE FolderId = @folderId;",
+            new { folderId }, tx);
+        if (folder is null)
+        {
+            tx.Commit();
+            return;
+        }
+
+        var parentFolderId = folder.ParentFolderId;
+
+        cn.Execute("UPDATE Kat.Folders SET ParentFolderId = @parentFolderId WHERE ParentFolderId = @folderId;",
+            new { folderId, parentFolderId }, tx);
+
+        if (parentFolderId is null)
+            cn.Execute("DELETE FROM Kat.DevNoteFolders WHERE FolderId = @folderId;", new { folderId }, tx);
+        else
+            cn.Execute("UPDATE Kat.DevNoteFolders SET FolderId = @parentFolderId WHERE FolderId = @folderId;",
+                new { folderId, parentFolderId }, tx);
+
+        cn.Execute("DELETE FROM Kat.Folders WHERE FolderId = @folderId;", new { folderId }, tx);
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Files a note in a folder, or unfiles it when <paramref name="folderId"/>
+    /// is null. Does not touch the note's row, so its <c>RowVer</c> - and any
+    /// open, unsaved edit of it on either machine - is unaffected.
+    /// </summary>
+    public void MoveNote(int noteId, int? folderId)
+    {
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        cn.Execute("DELETE FROM Kat.DevNoteFolders WHERE NoteId = @noteId;", new { noteId }, tx);
+        if (folderId is not null && !FileNote(cn, tx, noteId, folderId.Value))
+            throw FolderGone();
+
+        tx.Commit();
+    }
+
+    /// <summary>Inserts the note-to-folder link if the folder still exists. Returns whether it did.</summary>
+    private static bool FileNote(SqlConnection cn, SqlTransaction tx, int noteId, int folderId) =>
+        cn.Execute("""
+            INSERT INTO Kat.DevNoteFolders (NoteId, FolderId)
+            SELECT @noteId, @folderId
+             WHERE EXISTS (SELECT 1 FROM Kat.Folders WHERE FolderId = @folderId);
+            """, new { noteId, folderId }, tx) == 1;
+
+    private static string NormalizeFolderName(string name) =>
+        NormalizeName(name, MaxFolderNameLength, "A folder needs a name.");
+
+    private static InvalidOperationException FolderGone() => new(
+        "That folder no longer exists - it may have been deleted on the other machine. Refresh (F5) to update the list.");
+
+    // ---------------------------------------------------------------------
+    // Templates
+    // ---------------------------------------------------------------------
+
+    public const int MaxTemplateNameLength = 100;   // Kat.NoteTemplates.Name is NVARCHAR(100)
+
+    public IReadOnlyList<NoteTemplate> ListTemplates()
+    {
+        using var cn = new SqlConnection(_connectionString);
+        return cn.Query<NoteTemplate>(
+            "SELECT TemplateId, Name, Content, EditedDate, EditedOn FROM Kat.NoteTemplates ORDER BY Name;").ToList();
+    }
+
+    /// <summary>
+    /// Saves a template by name. An existing template of that name is replaced
+    /// only when <paramref name="replace"/> is set - otherwise nothing is
+    /// written and <see cref="TemplateSaveResult.NameTaken"/> lets the caller ask.
+    /// The lookup and the write share a transaction, with the lookup holding
+    /// its lock, so two saves of the same new name cannot both insert.
+    /// </summary>
+    public TemplateSaveResult SaveTemplate(string name, string content, string machine, bool replace)
+    {
+        name = NormalizeName(name, MaxTemplateNameLength, "A template needs a name.");
+        content ??= string.Empty;
+
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        var existing = cn.ExecuteScalar<int?>(
+            "SELECT TemplateId FROM Kat.NoteTemplates WITH (UPDLOCK, HOLDLOCK) WHERE Name = @name;",
+            new { name }, tx);
+
+        if (existing is { } id)
+        {
+            if (!replace)
+            {
+                tx.Commit();
+                return TemplateSaveResult.NameTaken;
+            }
+
+            cn.Execute("""
+                UPDATE Kat.NoteTemplates
+                   SET Content = @content, EditedDate = SYSUTCDATETIME(), EditedOn = @machine
+                 WHERE TemplateId = @id;
+                """, new { id, content, machine }, tx);
+            tx.Commit();
+            return TemplateSaveResult.Replaced;
+        }
+
+        cn.Execute("""
+            INSERT INTO Kat.NoteTemplates (Name, Content, CreatedOn, EditedOn)
+            VALUES (@name, @content, @machine, @machine);
+            """, new { name, content, machine }, tx);
+        tx.Commit();
+        return TemplateSaveResult.Created;
+    }
+
+    /// <summary>Renames a template. False if the new name is already taken.</summary>
+    public bool RenameTemplate(int templateId, string name, string machine)
+    {
+        name = NormalizeName(name, MaxTemplateNameLength, "A template needs a name.");
+
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        var taken = cn.ExecuteScalar<int>(
+            "SELECT COUNT(*) FROM Kat.NoteTemplates WITH (UPDLOCK, HOLDLOCK) WHERE Name = @name AND TemplateId <> @templateId;",
+            new { name, templateId }, tx) > 0;
+        if (taken)
+        {
+            tx.Commit();
+            return false;
+        }
+
+        cn.Execute("""
+            UPDATE Kat.NoteTemplates
+               SET Name = @name, EditedDate = SYSUTCDATETIME(), EditedOn = @machine
+             WHERE TemplateId = @templateId;
+            """, new { templateId, name, machine }, tx);
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes a template outright. Unlike notes there is no soft delete:
+    /// a template is a starting point, not a record, and the confirm prompt
+    /// plus export cover the "oops".
+    /// </summary>
+    public void DeleteTemplate(int templateId)
+    {
+        using var cn = new SqlConnection(_connectionString);
+        cn.Execute("DELETE FROM Kat.NoteTemplates WHERE TemplateId = @templateId;", new { templateId });
+    }
+
+    /// <summary>
+    /// Finds the folder at <paramref name="path"/> (top level first), creating
+    /// any part that is missing, and returns its id - so an imported note lands
+    /// in the same folder structure it was exported from. Names are matched
+    /// ignoring case, as the UI does. An empty path returns null (unfiled).
+    /// </summary>
+    public int? EnsureFolderPath(IReadOnlyList<string> path, string machine)
+    {
+        var names = path.Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+        if (names.Count == 0) return null;
+
+        using var cn = new SqlConnection(_connectionString);
+        cn.Open();
+        using var tx = cn.BeginTransaction();
+
+        var folders = cn.Query<Folder>(
+            "SELECT FolderId, ParentFolderId, Name FROM Kat.Folders WITH (UPDLOCK, HOLDLOCK);",
+            transaction: tx).ToList();
+
+        int? parent = null;
+        foreach (var raw in names)
+        {
+            var name = NormalizeName(raw, MaxFolderNameLength, "A folder needs a name.");
+            var match = folders.FirstOrDefault(f =>
+                f.ParentFolderId == parent && string.Equals(f.Name, name, StringComparison.CurrentCultureIgnoreCase));
+
+            if (match is null)
+            {
+                var id = cn.ExecuteScalar<int>("""
+                    INSERT INTO Kat.Folders (ParentFolderId, Name, CreatedOn)
+                    OUTPUT INSERTED.FolderId
+                    VALUES (@parent, @name, @machine);
+                    """, new { parent, name, machine }, tx);
+                match = new Folder { FolderId = id, ParentFolderId = parent, Name = name };
+                folders.Add(match);
+            }
+
+            parent = match.FolderId;
+        }
+
+        tx.Commit();
+        return parent;
+    }
+
+    private static string NormalizeName(string name, int maxLength, string emptyMessage)
+    {
+        name = (name ?? string.Empty).Trim();
+        if (name.Length == 0) throw new ArgumentException(emptyMessage, nameof(name));
+        return name.Length > maxLength ? name[..maxLength] : name;
     }
 
     private static bool LiveRowExists(SqlConnection cn, int noteId) =>

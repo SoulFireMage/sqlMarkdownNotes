@@ -1,6 +1,8 @@
 using System.IO;
 using System.Linq;
 using Markdig;
+using Markdig.Extensions.TaskLists;
+using Markdig.Syntax;
 
 namespace DevNotes.Rendering;
 
@@ -18,6 +20,13 @@ namespace DevNotes.Rendering;
 /// Injecting it also avoids re-sending 130 KB on every debounced re-render.</item>
 /// </list>
 /// </summary>
+/// <summary>
+/// A rendered preview plus where its task checkboxes came from:
+/// <see cref="TaskLines"/>[i] is the 0-based source line of the i-th checkbox in
+/// the HTML, which is how a click in the preview finds the line to change.
+/// </summary>
+public sealed record RenderResult(string Html, IReadOnlyList<int> TaskLines, int TasksDone, int TasksTotal);
+
 public static class MarkdownRenderer
 {
     private const string EmptyStateHtml = "<p class=\"devnotes-empty\">This note is empty.</p>";
@@ -40,14 +49,44 @@ public static class MarkdownRenderer
     /// </summary>
     public static string PreviewScript => Script.Value;
 
+    /// <summary>
+    /// To-do progress: (ticked, total) task items. Counted from Markdig's own
+    /// parse, so a "- [ ]" inside a code block is not a task, exactly as the
+    /// preview shows it.
+    /// </summary>
+    public static (int Done, int Total) CountTasks(string? markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return (0, 0);
+
+        var tasks = Markdown.Parse(markdown, Pipeline).Descendants<TaskList>().ToList();
+        return (tasks.Count(t => t.Checked), tasks.Count);
+    }
+
     /// <summary>Renders markdown to a complete HTML document, ready for <c>NavigateToString</c>.</summary>
-    public static string Render(string? markdown)
+    public static RenderResult Render(string? markdown)
     {
         var source = markdown ?? string.Empty;
 
-        var body = source.Trim().Length == 0
-            ? EmptyStateHtml
-            : Markdown.ToHtml(source, Pipeline);
+        string body;
+        IReadOnlyList<int> taskLines = Array.Empty<int>();
+        var done = 0;
+
+        if (source.Trim().Length == 0)
+        {
+            body = EmptyStateHtml;
+        }
+        else
+        {
+            // Parse once: the HTML and the checkbox-to-line map come from the
+            // same tree, so they cannot disagree. Raw HTML is disabled, so every
+            // checkbox in the output is a task item, in document order.
+            var document = Markdown.Parse(source, Pipeline);
+            body = document.ToHtml(Pipeline);
+
+            var tasks = document.Descendants<TaskList>().ToList();
+            taskLines = tasks.Select(t => t.Line).ToList();
+            done = tasks.Count(t => t.Checked);
+        }
 
         var template = """
             <!DOCTYPE html>
@@ -67,9 +106,11 @@ public static class MarkdownRenderer
 
         // Plain string replaces, no regex: note content is not a substitution
         // source, it is only ever a replacement value.
-        return template
+        var html = template
             .Replace("__DEVNOTES_CSS__", Css.Value)
             .Replace("__DEVNOTES_BODY__", body);
+
+        return new RenderResult(html, taskLines, done, taskLines.Count);
     }
 
     /// <summary>
@@ -93,6 +134,24 @@ public static class MarkdownRenderer
                     hljs.configure({ ignoreUnescapedHTML: true });
                     hljs.highlightAll();
                 } catch (e) { /* highlighting is decoration - never fatal */ }
+
+                // Task checkboxes are clickable. The click is not applied here:
+                // the host flips "[ ]"/"[x]" in the markdown and re-renders, so
+                // the source stays the single truth. The index is the box's
+                // position in the document, matched to RenderResult.TaskLines.
+                try {
+                    var boxes = document.querySelectorAll('input[type=checkbox]');
+                    boxes.forEach(function (box, index) {
+                        box.disabled = false;
+                        box.style.cursor = 'pointer';
+                        box.title = 'Click to tick or untick (then save)';
+                        box.addEventListener('click', function (e) {
+                            e.preventDefault();
+                            if (window.chrome && window.chrome.webview)
+                                window.chrome.webview.postMessage({ kind: 'task', index: index });
+                        });
+                    });
+                } catch (e) { /* never fatal */ }
             });
             """;
 

@@ -54,6 +54,35 @@ public sealed class UserSettings
     public bool EditorPaneVisible { get; set; } = true;
 
     /// <summary>
+    /// Whether the rendered preview is shown. Hidden leaves the raw markdown.
+    /// The window never lets both panes be hidden at once.
+    /// </summary>
+    public bool PreviewPaneVisible { get; set; } = true;
+
+    /// <summary>Share of the list pane's height given to the folder tree (the notes get the rest).</summary>
+    public double FolderPaneRatio { get; set; } = 0.30;
+
+    /// <summary>
+    /// The folder-tree node that was selected ("all", "unfiled" or
+    /// "folder:{id}"). Folder ids are per database; a key that does not exist
+    /// in the current one just falls back to "all".
+    /// </summary>
+    public string SelectedFolderKey { get; set; } = "all";
+
+    /// <summary>Folders left expanded in the tree.</summary>
+    public List<int> ExpandedFolderIds { get; set; } = new();
+
+    /// <summary>Whether the "All notes" root is expanded.</summary>
+    public bool AllNotesExpanded { get; set; } = true;
+
+    /// <summary>The language the toolbar's code-block button fences with - last one picked.</summary>
+    public string CodeBlockLanguage { get; set; } = "sql";
+
+    /// <summary>The folder pane share, clamped to something usable.</summary>
+    public double FolderPaneShare() =>
+        FolderPaneRatio is > 0.05 and < 0.95 ? FolderPaneRatio : 0.30;
+
+    /// <summary>
     /// The three column proportions, normalised and guaranteed usable. Anything
     /// nonsensical in the file falls back to the defaults rather than producing
     /// a collapsed or overflowing layout.

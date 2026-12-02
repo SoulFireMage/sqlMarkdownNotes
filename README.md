@@ -98,6 +98,12 @@ rather than to the list, and the hidden pane is collapsed outright so its text
 boxes are not tab stops either. The choice is remembered between sessions, and
 the split you had chosen is kept for when you show the editor again.
 
+The reverse is `Ctrl+P`, **Preview pane**, or **View -> Show preview pane**:
+hide the rendered preview and read just the raw markdown, full width. One of
+the two is always shown - hiding the editor while the preview is hidden brings
+the preview back. While hidden, the preview is not rendered at all; it catches
+up when shown.
+
 Code blocks are syntax highlighted. `highlight.js` (BSD-3-Clause, vendored in
 `Rendering/`) is applied to the rendered preview, in the GitHub light theme,
 which is in step with `Theme/Palette.xaml`.
@@ -150,6 +156,221 @@ palette-driven CSS. `List` already takes a tag parameter, so a tag filter is a
 UI-only change. `NoteRepository.SoftDelete` and `ListTags` are implemented but
 not yet called from the UI.
 
+## Folders
+
+The list pane is split: a folder tree above, the notes in the selected folder
+below (the split is draggable and remembered).
+
+- **All notes** lists everything; **Unfiled** lists notes in no folder. A
+  folder lists its own notes *and* its subfolders' notes, so a topic includes
+  its subtopics. The number beside each folder is that count.
+- **Search is scoped to the selected folder**, and the counts follow the search,
+  so with "All notes" selected the tree shows where the matches are.
+- **+ New** (or **File -> New Folder...**) creates a folder inside the selected
+  one. Right-click a folder for new / rename (`F2`) / move to top level /
+  delete (`Del`). Sibling folders cannot share a name.
+- **Filing a note:** drag it from the list onto a folder (or onto Unfiled), or
+  right-click it -> **Move to folder**. Drag a folder onto another to nest it,
+  or onto "All notes" to make it top-level. A folder cannot be dropped into
+  itself; the server checks that too, not just the UI.
+- A new note is filed in the folder selected when you started it (the status
+  bar says where). Conflict "save as new" files the copy beside the original.
+- **Deleting a folder never deletes notes.** Its notes and subfolders move up
+  to its parent (or to Unfiled / the top level).
+
+Design notes:
+
+- The note-to-folder link is its own table, `Kat.DevNoteFolders`, not a column
+  on `Kat.DevNotes`. Filing a note therefore does not change its `RowVer`:
+  moving a note on one machine never makes the other machine's next save of it
+  report a conflict, and there is no `ALTER` of the main table.
+- The tree is built on the client from the same `List` result as before (each
+  summary now carries `FolderId`), as the search design anticipated. Picking a
+  folder is instant - no round trip.
+- Folder edits are last-writer-wins with no `RowVer`; with two sequential
+  authors that is enough. Operations that hit a folder deleted on the other
+  machine say so and ask for a refresh; a new note whose folder vanished is
+  saved unfiled rather than failing the save.
+
+### Schema versions 2 and 3 - read before deploying
+
+Folders bump the schema to **version 2** and templates to **version 3**
+(three new tables between them; nothing existing is altered).
+
+1. **Every copy of the app must be updated.** The first time the new build
+   connects, it upgrades the database, after which an *old* build refuses to
+   open it ("the database is at schema version 3 but this build only
+   understands version 1"). Update both machines together.
+2. **DDL rights.** As with version 1, the tables are only created if missing.
+   If the client login cannot create tables, have someone who can run this
+   once (it is the `Schema.cs` migration block, and safe to re-run):
+
+```sql
+IF OBJECT_ID('Kat.Folders') IS NULL
+BEGIN
+    CREATE TABLE Kat.Folders (
+        FolderId       INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Folders PRIMARY KEY,
+        ParentFolderId INT               NULL     CONSTRAINT FK_Folders_Parent REFERENCES Kat.Folders(FolderId),
+        Name           NVARCHAR(100)     NOT NULL,
+        CreatedDate    DATETIME2(0)      NOT NULL CONSTRAINT DF_Folders_Created DEFAULT SYSUTCDATETIME(),
+        CreatedOn      NVARCHAR(100)     NOT NULL
+    );
+    CREATE INDEX IX_Folders_ParentFolderId ON Kat.Folders (ParentFolderId);
+END;
+IF OBJECT_ID('Kat.DevNoteFolders') IS NULL
+BEGIN
+    CREATE TABLE Kat.DevNoteFolders (
+        NoteId   INT NOT NULL CONSTRAINT PK_DevNoteFolders PRIMARY KEY
+                              CONSTRAINT FK_DevNoteFolders_Note REFERENCES Kat.DevNotes(NoteId),
+        FolderId INT NOT NULL CONSTRAINT FK_DevNoteFolders_Folder REFERENCES Kat.Folders(FolderId)
+    );
+    CREATE INDEX IX_DevNoteFolders_FolderId ON Kat.DevNoteFolders (FolderId);
+END;
+UPDATE Kat.SchemaVersion SET Version = 2 WHERE Version < 2;
+
+IF OBJECT_ID('Kat.NoteTemplates') IS NULL
+BEGIN
+    CREATE TABLE Kat.NoteTemplates (
+        TemplateId  INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_NoteTemplates PRIMARY KEY,
+        Name        NVARCHAR(100)     NOT NULL CONSTRAINT UQ_NoteTemplates_Name UNIQUE,
+        Content     NVARCHAR(MAX)     NOT NULL,
+        CreatedDate DATETIME2(0)      NOT NULL CONSTRAINT DF_NoteTemplates_Created DEFAULT SYSUTCDATETIME(),
+        CreatedOn   NVARCHAR(100)     NOT NULL,
+        EditedDate  DATETIME2(0)      NOT NULL CONSTRAINT DF_NoteTemplates_Edited  DEFAULT SYSUTCDATETIME(),
+        EditedOn    NVARCHAR(100)     NOT NULL
+    );
+END;
+UPDATE Kat.SchemaVersion SET Version = 3 WHERE Version < 3;
+```
+
+Rolling back (only while the feature is unused - these drop data):
+
+- to version 2: `DROP TABLE Kat.NoteTemplates; UPDATE Kat.SchemaVersion SET Version = 2;`
+- to version 1: also `DROP TABLE Kat.DevNoteFolders; DROP TABLE Kat.Folders; UPDATE Kat.SchemaVersion SET Version = 1;`
+
+## Formatting toolbar
+
+A strip above the markdown editor: select text, click to format. It writes
+ordinary markdown into the source - nothing is hidden - and every click is a
+single `Ctrl+Z`.
+
+| Control | Does | Shortcut |
+|---|---|---|
+| Type picker | Normal text / Heading 1-3 for the current line(s); follows the caret | `Ctrl+0` - `Ctrl+3` |
+| **B** / *I* / ~~S~~ | Bold / italic / strikethrough | `Ctrl+B` / `Ctrl+I` |
+| `</>` | Inline code | |
+| `•≡` `1.` `☐` | Bulleted / numbered / task list | |
+| `❝` | Quote | |
+| `{ }` `▾` | Fenced code block; `▾` picks the language (default `sql`, remembered) | |
+| `☑` | Tick / untick the task(s) on the selected lines; on plain lines, makes them tasks | `Ctrl+Enter` |
+| Link / Table / ― | Link (selected text becomes the link text), a 2-column table, a horizontal rule | `Ctrl+K` (link) |
+| Date | Today's date, `yyyy-MM-dd` | `Ctrl+;` |
+
+- Inline formats **toggle**: bold on bold text removes it, whether or not the
+  `**` markers are inside the selection. Bold and italic combine (`***x***`).
+  With nothing selected, the word under the caret is formatted.
+- Line formats apply to **every line the selection touches** and toggle off
+  when they are all that format already. Switching list type keeps nesting.
+- Multi-line inline formatting is applied line by line, because emphasis
+  cannot span a paragraph break.
+- The markdown logic is `Editing/MarkdownFormatter.cs` (and `.Lists.cs`) -
+  pure string functions, no WPF - so it can be tested without a window.
+
+### To-do lists
+
+Small things for working in checklists:
+
+- **Click a checkbox in the preview** to tick it. The tick is made in the
+  markdown (`[ ]` -> `[x]` on that line) as an ordinary edit - undoable, and
+  the note shows as unsaved until `Ctrl+S`. It works with the editor hidden,
+  so the preview-only view doubles as a checklist. The click is matched to its
+  source line through Markdig's own parse, so a `- [ ]` inside a code block is
+  never mistaken for a task.
+- **Enter** at the end of a list item starts the next one: `- [ ] ` after a
+  task, the next number after `3.`. Enter on an empty item ends the list.
+  Inside a fenced code block Enter is just Enter.
+- **Tab / Shift+Tab** on list items nests and un-nests them (sub-tasks). On a
+  line that is not a list item, Tab still types a tab.
+- **Alt+Up / Alt+Down** moves the current line (or selected lines) up or down -
+  reordering a to-do list without cut and paste.
+- The status bar shows **Tasks 3/7** for the open note, green when all done.
+
+## Templates
+
+**Templates** on the toolbar (or `Ctrl+Shift+N`, or File -> New from template)
+opens the template list for the connected database, with each template's raw
+markdown alongside.
+
+- **Make one:** write it in the editor like any note, then **Save editor as
+  template...** (in the dialog, or File -> Save as template). Any markdown at
+  all. A name that is taken offers to replace it.
+- **Use one:** **New note** (or double-click) starts a new note from it, in
+  the selected folder; **Insert at cursor** drops it into the open note.
+- **Placeholders** are filled in when a template is used, not when it is
+  saved: `{{date}}` `{{time}}` `{{datetime}}` `{{weekday}}` `{{machine}}`, and
+  `{{cursor}}` marks where the caret lands.
+- Rename, delete (no soft delete - export first if in doubt), import, export.
+
+Templates live in `Kat.NoteTemplates`, so each database has its own set; moving
+them between databases is what export/import is for.
+
+## Import and export (.md files)
+
+Exported files are plain markdown with a short front matter block saying what
+they are:
+
+```markdown
+---
+devnotes: template
+name: "Sprint to-do"
+---
+
+## {{date}}
+- [ ] {{cursor}}
+```
+
+Notes carry `devnotes: note`, their `title`, `folder` path and last edit. That
+is how an import tells templates from notes, so templates made in one database
+can be exported and imported into another as templates. The content is written
+byte-for-byte as stored (UTF-8, no BOM).
+
+- **Export:** File -> Export note (the editor's text, unsaved edits included);
+  right-click a folder -> Export notes as .md files (that folder and its
+  subfolders, or "All notes", or "Unfiled" - into a new dated directory that
+  mirrors the folder tree); Templates -> Export (selected, or all).
+- **Import:** File -> Import markdown files, or Import a folder of markdown
+  (recursive). Template files become templates (one question if names clash:
+  replace / keep existing / cancel). Everything else becomes a **new** note -
+  import never overwrites a note. A DevNotes note goes back into the folder it
+  was exported from (created if missing); a plain .md file goes into the
+  selected folder, plus its sub-directory when a folder was imported, and is
+  titled by its first `# heading` or else its file name.
+- Templates -> Import treats every chosen file as a template.
+
+## Copy for Claude
+
+**Copy for Claude** (toolbar, `Ctrl+Shift+C`) copies the open note - unsaved
+edits included - ready to paste:
+
+```text
+<note title="Release checklist" folder="Work / Release" updated="2026-12-02 10:15" by="DESKTOP-1" tasks="3 of 7 done">
+...the markdown, unchanged...
+</note>
+```
+
+Right-click a folder -> **Copy notes for Claude** does the same for every note
+under it, each in its own `<note>` inside one `<notes scope="..." count="...">`.
+
+Why this shape, and not some other format: markdown is already the format
+Claude reads best and most cheaply - converting to HTML, JSON or Word would
+cost more tokens and lose nothing worth having. What does help, cheaply, is
+(a) boundaries between documents when several are pasted at once and (b) the
+context that lives outside the text - which note, which folder, how far along.
+Wrapping each document in XML-style tags with its metadata is what
+Anthropic's prompting guidance recommends for multiple documents. The wrapper
+costs a few dozen tokens per note. For files left for Claude Code, the plain
+.md export is already the right format.
+
 ## Two things the container test cannot tell you
 
 1. **Permissions.** Container `sa` is sysadmin, so `CREATE SCHEMA` always
@@ -197,6 +418,11 @@ sqlcmd -S localhost,1433 -U sa -P '<container SA password>' -C -I -d DevNotes -Q
 - Added syntax highlighting and the editor show/hide toggle on request after
   Phase 1. Neither is a plan item; both are additive and touch no data-layer
   behaviour.
+- Added templates, .md import/export, the preview-pane toggle, the to-do list
+  helpers and "Copy for Claude" on request. Templates need schema version 3.
+- Added folders and the formatting toolbar on request. Folders are not a plan
+  item (the plan has tags); they need schema version 2 - see *Folders* above.
+  The toolbar is editor-only and touches no data-layer behaviour.
 - WebView2's user data folder is pinned to `%LOCALAPPDATA%\DevNotes\WebView2`,
   because next to the executable it is not writable once installed under
   `Program Files`.
