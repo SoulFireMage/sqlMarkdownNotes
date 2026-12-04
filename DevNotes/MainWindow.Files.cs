@@ -71,6 +71,40 @@ public partial class MainWindow
             : $"DevNotes - {_machineName}";
 
         Title = IsConnected ? title : title + " (not connected)";
+        UpdateFileSaveButton();
+    }
+
+    /// <summary>
+    /// The toolbar's right-hand "Save: name.md" button and the folder beside it.
+    /// Visible only while the document is a file rather than a database note, so
+    /// it follows links to other files and disappears once the text is saved to
+    /// the database. Called whenever the title or the dirty state changes.
+    /// </summary>
+    private void UpdateFileSaveButton()
+    {
+        if (FileSavePanel is null) return; // during InitializeComponent
+
+        if (!IsFileDocument)
+        {
+            FileSavePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var path = _currentFile!;
+        var name = Path.GetFileName(path);
+        var folder = Path.GetDirectoryName(path) ?? string.Empty;
+
+        FileSaveButton.Content = _isDirty ? $"Save: {name} •" : $"Save: {name}";
+        FileSaveButton.ToolTip = _isDirty
+            ? $"Save your changes back to {path}"
+            : $"{path} - no unsaved changes";
+
+        // Long folders keep their end - the part that tells files apart.
+        const int maxFolder = 60;
+        FilePathText.Text = folder.Length <= maxFolder ? folder : "…" + folder[^(maxFolder - 1)..];
+        FilePathText.ToolTip = path;
+
+        FileSavePanel.Visibility = Visibility.Visible;
     }
 
     // ---------------------------------------------------------------------

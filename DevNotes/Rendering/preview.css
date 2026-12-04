@@ -108,3 +108,33 @@ img { max-width: 100%; }
 
 /* Empty state - rendered when the note body is blank, see MarkdownRenderer */
 p.devnotes-empty { color: #6a6f76; font-style: italic; }
+/* Find in note (Ctrl+F) - painted by window.__devnotesFind, see MarkdownRenderer */
+::highlight(devnotes-find) { background-color: #fde68a; }
+::highlight(devnotes-find-current) { background-color: #f59e0b; color: #000; }
+
+/* Front matter: the leading "---" metadata block, see FrontMatter.cs */
+.devnotes-meta {
+    margin: 0 0 1.2em;
+    padding: 6px 12px;
+    background: #f6f7f9;
+    border: 1px solid #e1e3e8;
+    border-radius: 6px;
+    font-size: 0.88em;
+}
+.devnotes-meta table { margin: 0; border-collapse: collapse; font-size: 1em; }
+.devnotes-meta th, .devnotes-meta td {
+    border: none;
+    background: none;
+    padding: 2px 18px 2px 0;
+    vertical-align: top;
+}
+.devnotes-meta th { color: #6a6f76; font-weight: 600; white-space: nowrap; }
+.devnotes-meta-chip {
+    display: inline-block;
+    margin: 0 4px 2px 0;
+    padding: 0 7px;
+    border-radius: 9px;
+    background: #e6e8ee;
+}
+.devnotes-meta-empty { color: #9a9ea6; }
+pre.devnotes-meta-raw { font-size: 0.85em; }

@@ -33,9 +33,14 @@ public static class MarkdownRenderer
 
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .UseAdvancedExtensions()
-        // Raw HTML in note content must not become live markup inside the WebView.
-        // With two trusted authors the risk is near zero, but it costs nothing.
-        .DisableHtml()
+        // Raw HTML in note content must not become live markup inside the WebView:
+        // only bare formatting tags (<ul>, <li>, <br>, <b>...) render, as GitHub
+        // does in table cells; anything else shows as text. See SafeHtml.
+        .Use<SafeHtmlExtension>()
+        // A leading "---" block is metadata, shown as a property card (FrontMatter.cs).
+        // Must come after UseYamlFrontMatter, whose renderer it replaces.
+        .UseYamlFrontMatter()
+        .Use<FrontMatterCardExtension>()
         .Build();
 
     /// <summary>
@@ -92,7 +97,7 @@ public static class MarkdownRenderer
         else
         {
             // Parse once: the HTML and the checkbox-to-line map come from the
-            // same tree, so they cannot disagree. Raw HTML is disabled, so every
+            // same tree, so they cannot disagree. SafeHtml never lets <input> through, so every
             // checkbox in the output is a task item, in document order.
             var document = Markdown.Parse(source, Pipeline);
             body = document.ToHtml(Pipeline);
@@ -225,6 +230,69 @@ public static class MarkdownRenderer
                         window.chrome.webview.postMessage({ kind: 'link', href: href });
                 } catch (err) { /* never fatal */ }
             }, true);
+
+            // Find in note, called by the host's find bar. Highlights every
+            // match with the CSS Custom Highlight API - the page's DOM is never
+            // touched, so links, checkboxes and diagrams keep working - and
+            // marks the current one. Matches may span elements ("**bold** text").
+            // step: +1 / -1 to move, 0 to stay; a new query starts at the first.
+            window.__devnotesFind = function (query, matchCase, step, reveal) {
+                var st = window.__devnotesFindState || (window.__devnotesFindState = { key: null, index: -1 });
+                try {
+                    var hl = window.CSS && CSS.highlights;
+                    if (hl) { hl.delete('devnotes-find'); hl.delete('devnotes-find-current'); }
+                    if (!query || !document.body) { st.key = null; st.index = -1; return { count: 0, index: -1 }; }
+
+                    var nodes = [], starts = [], text = '';
+                    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+                        acceptNode: function (n) {
+                            var tag = n.parentNode ? n.parentNode.nodeName.toLowerCase() : 'script';
+                            return tag === 'script' || tag === 'style' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+                        }
+                    });
+                    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+                        nodes.push(n); starts.push(text.length); text += n.nodeValue;
+                    }
+                    function locate(pos) {
+                        var lo = 0, hi = nodes.length - 1;
+                        while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (starts[mid] <= pos) lo = mid; else hi = mid - 1; }
+                        return lo;
+                    }
+
+                    var hay = matchCase ? text : text.toLowerCase();
+                    var needle = matchCase ? query : query.toLowerCase();
+                    var ranges = [];
+                    for (var i = hay.indexOf(needle); i >= 0 && ranges.length < 5000; i = hay.indexOf(needle, i + needle.length)) {
+                        var a = locate(i), b = locate(i + needle.length - 1);
+                        var r = document.createRange();
+                        r.setStart(nodes[a], Math.min(i - starts[a], nodes[a].length));
+                        r.setEnd(nodes[b], Math.min(i + needle.length - starts[b], nodes[b].length));
+                        ranges.push(r);
+                    }
+
+                    var count = ranges.length, key = query + '\u0001' + matchCase;
+                    if (count === 0) st.index = -1;
+                    else if (key !== st.key) st.index = 0;
+                    else if (step) st.index = st.index < 0 ? (step > 0 ? 0 : count - 1) : ((st.index + step) % count + count) % count;
+                    else st.index = Math.min(Math.max(st.index, 0), count - 1);
+                    st.key = key;
+
+                    if (hl && window.Highlight && count) {
+                        hl.set('devnotes-find', new Highlight(...ranges));
+                        var current = new Highlight(ranges[st.index]);
+                        current.priority = 1;
+                        hl.set('devnotes-find-current', current);
+                    }
+                    if (reveal && st.index >= 0) {
+                        var rect = ranges[st.index].getBoundingClientRect();
+                        if (rect.top < 40 || rect.bottom > window.innerHeight - 40)
+                            window.scrollTo(0, window.scrollY + rect.top - window.innerHeight / 3);
+                    }
+                    return { count: count, index: st.index };
+                } catch (e) {
+                    return { count: 0, index: -1 };
+                }
+            };
 
             // The mouse's back / forward buttons. Left alone, the browser would
             // walk its own history of rendered previews - stale pages the host

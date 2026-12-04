@@ -140,6 +140,24 @@ public partial class MainWindow : Window
             }
         }
 
+        // F3 / Shift+F3: next / previous match in this note.
+        if (e.Key == Key.F3 && (e.KeyboardDevice.Modifiers & ~ModifierKeys.Shift) == ModifierKeys.None)
+        {
+            e.Handled = true;
+            FindStep(e.KeyboardDevice.Modifiers == ModifierKeys.Shift ? -1 : +1);
+            return;
+        }
+
+        // Esc closes the find bar from anywhere but the note search box,
+        // which has its own Esc (clear the search).
+        if (e.Key == Key.Escape && e.KeyboardDevice.Modifiers == ModifierKeys.None
+            && IsFindOpen && !SearchBox.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            CloseFindBar();
+            return;
+        }
+
         if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
         {
             e.Handled = true;
@@ -164,6 +182,12 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 CopyNoteForClaude();
             }
+            else if (e.Key == Key.F)
+            {
+                // Search the note list (Ctrl+F is find in this note).
+                e.Handled = true;
+                if (IsConnected) FocusSearch();
+            }
             return;
         }
 
@@ -178,7 +202,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.F)
         {
             e.Handled = true;
-            if (IsConnected) FocusSearch();
+            OpenFindBar();
         }
         else if (e.Key == Key.S)
         {
@@ -335,13 +359,15 @@ public partial class MainWindow : Window
             // finishes is a null reference that reads as mysterious.
             await PreviewView.EnsureCoreWebView2Async(environment);
 
-            PreviewView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            // A trimmed right-click menu: Copy, Select all, Find (see Find.cs).
+            PreviewView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+            PreviewView.CoreWebView2.ContextMenuRequested += PreviewView_ContextMenuRequested;
             PreviewView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             PreviewView.CoreWebView2.Settings.IsStatusBarEnabled = false;
 
             // Switch off the browser's own shortcuts: its F5 reloads a
-            // NavigateToString page (a blank preview) and its Ctrl+F opens a
-            // find bar that only searches the rendered note, not the notes.
+            // NavigateToString page (a blank preview) and its Ctrl+F opens its
+            // own find bar; DevNotes' find bar searches editor and preview together.
             // AcceleratorKeyPressed still fires regardless of this setting, and
             // the WPF control forwards it as window key events, which is how
             // Window_PreviewKeyDown gets F5 / Ctrl+F with the preview focused.
@@ -498,6 +524,9 @@ public partial class MainWindow : Window
                 _pendingAnchor = null;
                 await ScrollPreviewToAnchorAsync(anchor);
             }
+
+            // A fresh page has lost the find highlights; put them back.
+            await RefreshFindAfterRenderAsync();
         }
         catch (Exception ex)
         {
@@ -1249,6 +1278,7 @@ public partial class MainWindow : Window
 
         StatusRight.Text = _isDirty ? "Unsaved changes" : "Saved";
         StatusRight.Foreground = (Brush)FindResource(_isDirty ? "AccentBrush" : "SubtleTextBrush");
+        UpdateFileSaveButton();
     }
 
     private void ShowError(string what, Exception ex)

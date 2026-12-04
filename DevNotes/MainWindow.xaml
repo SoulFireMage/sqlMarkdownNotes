@@ -62,9 +62,12 @@
                           Header="_Refresh from server"
                           InputGestureText="F5"
                           Click="Refresh_Click" />
+                <MenuItem Header="Find in _this note"
+                          InputGestureText="Ctrl+F"
+                          Click="FindInNote_Click" />
                 <MenuItem x:Name="FindMenuItem"
                           Header="_Find notes"
-                          InputGestureText="Ctrl+F"
+                          InputGestureText="Ctrl+Shift+F"
                           Click="Find_Click" />
                 <Separator />
                 <MenuItem x:Name="ShowEditorMenuItem"
@@ -97,7 +100,26 @@
                     <GradientStop Color="#FF470AF5" Offset="1"/>
                 </LinearGradientBrush>
             </Border.OpacityMask>
-            <StackPanel Orientation="Horizontal">
+            <DockPanel LastChildFill="True">
+            <!-- Shown only while the document is a file (opened from disk, not a
+                 database note): saves straight back to that file. Docked first so
+                 it keeps its place on the right when the window is narrow. -->
+            <StackPanel x:Name="FileSavePanel"
+                        DockPanel.Dock="Right"
+                        Orientation="Horizontal"
+                        Margin="12,0,0,0"
+                        Visibility="Collapsed">
+                <TextBlock x:Name="FilePathText"
+                           VerticalAlignment="Center"
+                           Margin="0,0,8,0"
+                           FontSize="11"
+                           Foreground="{DynamicResource SubtleTextBrush}" />
+                <Button x:Name="FileSaveButton"
+                        Padding="12,4"
+                        FontWeight="SemiBold"
+                        Click="SaveFile_Click" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" ClipToBounds="True">
                 <!-- Back / forward along followed links; disabled until there is somewhere to go. -->
                 <Button x:Name="BackButton"
                         Content="◀"
@@ -153,13 +175,64 @@
                            VerticalAlignment="Center"
                            FontSize="11"
                            TextTrimming="CharacterEllipsis"
-                           Text="Ctrl+S save · Ctrl+N new · Ctrl+F find · F5 refresh · Ctrl+E editor · Ctrl+P preview"
+                           Text="Ctrl+S save · Ctrl+N new · Ctrl+F find in note · Ctrl+Shift+F find notes · F5 refresh · Ctrl+E editor · Ctrl+P preview"
                            Foreground="{DynamicResource SubtleTextBrush}" />
             </StackPanel>
+            </DockPanel>
         </Border>
 
-        <!--PANES-->
-        <Grid Grid.Row="2">
+        <!--PANES, with the find-in-note bar above them (Ctrl+F)-->
+        <DockPanel Grid.Row="2">
+        <Border x:Name="FindBar"
+                DockPanel.Dock="Top"
+                Visibility="Collapsed"
+                Background="{DynamicResource ChromeBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="8,4">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="Find in note"
+                           VerticalAlignment="Center"
+                           Margin="0,0,8,0"
+                           Foreground="{DynamicResource SubtleTextBrush}" />
+                <TextBox x:Name="FindBox"
+                         Width="260"
+                         Padding="4,2"
+                         VerticalContentAlignment="Center"
+                         TextChanged="FindBox_TextChanged"
+                         PreviewKeyDown="FindBox_PreviewKeyDown" />
+                <Button Content="▲"
+                        Padding="8,2"
+                        Margin="6,0,0,0"
+                        Focusable="False"
+                        ToolTip="Previous match (Shift+Enter, Shift+F3)"
+                        Click="FindPrevious_Click" />
+                <Button Content="▼"
+                        Padding="8,2"
+                        Margin="2,0,0,0"
+                        Focusable="False"
+                        ToolTip="Next match (Enter, F3)"
+                        Click="FindNext_Click" />
+                <CheckBox x:Name="FindMatchCase"
+                          Content="Match case"
+                          VerticalAlignment="Center"
+                          Margin="12,0,0,0"
+                          Focusable="False"
+                          Checked="FindOption_Changed"
+                          Unchecked="FindOption_Changed" />
+                <TextBlock x:Name="FindStatus"
+                           VerticalAlignment="Center"
+                           Margin="12,0,0,0"
+                           Foreground="{DynamicResource SubtleTextBrush}" />
+                <Button Content="✕"
+                        Padding="8,2"
+                        Margin="12,0,0,0"
+                        Focusable="False"
+                        ToolTip="Close (Esc)"
+                        Click="FindClose_Click" />
+            </StackPanel>
+        </Border>
+        <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ListColumn" Width="260" MinWidth="150" />
                 <ColumnDefinition x:Name="ListSplitterColumn" Width="4" />
@@ -272,7 +345,7 @@
                                  PreviewKeyDown="SearchBox_PreviewKeyDown" />
                         <!-- Placeholder; hit-test invisible so clicks reach the box. -->
                         <TextBlock x:Name="SearchPlaceholder"
-                                   Text="Search notes (Ctrl+F)"
+                                   Text="Search notes (Ctrl+Shift+F)"
                                    Margin="7,0,0,0"
                                    VerticalAlignment="Center"
                                    IsHitTestVisible="False"
@@ -431,6 +504,7 @@
                     </WrapPanel>
                 </Border>
                 <TextBox x:Name="SourceBox"
+                         IsInactiveSelectionHighlightEnabled="True"
                          AcceptsReturn="True"
                          AcceptsTab="True"
                          TextWrapping="Wrap"
@@ -443,7 +517,13 @@
                          Padding="6,4"
                          TextChanged="SourceBox_TextChanged"
                          SelectionChanged="SourceBox_SelectionChanged"
-                         PreviewKeyDown="SourceBox_PreviewKeyDown" />
+                         PreviewKeyDown="SourceBox_PreviewKeyDown">
+                    <TextBox.Resources>
+                        <!-- A find match stays visible while the find box has focus
+                             (the default unfocused selection is a barely-there grey). -->
+                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#F59E0B" />
+                    </TextBox.Resources>
+                </TextBox>
             </DockPanel>
 
             <GridSplitter x:Name="SourceSplitter"
@@ -470,6 +550,7 @@
                 </Grid>
             </DockPanel>
         </Grid>
+        </DockPanel>
 
         <!-- Status bar -->
         <Border Grid.Row="3"

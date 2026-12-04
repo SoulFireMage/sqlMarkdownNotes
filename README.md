@@ -88,6 +88,11 @@ What happens when a file is opened:
 - Until then it is a file document: **File -> Save to file** (Ctrl+Shift+S) writes
   it back to the same file - UTF-8, keeping the file's own byte-order mark (or
   lack of one) and line endings. *Save to file as...* picks a new name.
+  The same save is one click away at the right of the toolbar: **Save: name.md**,
+  with the file's folder beside it (hover for the full path). It shows only while
+  the document is a file, follows links and Back/Forward to whichever file is
+  open, gains a • when there are unsaved changes, and disappears once the text is
+  saved to the database.
 - Leaving it with unsaved changes (another note, New, closing) offers to save
   **to the file**, never to the database.
 - **File -> Open file...** (Ctrl+O) does the same from inside the app.
@@ -204,9 +209,35 @@ preview. If the `vendor` folder is missing, diagrams fall back to showing as cod
 The markdown itself is untouched: Export, Copy for Claude and GitHub all still see
 the ` ```mermaid ` source.
 
+**Front matter.** A `---` block at the very top of a note (YAML front matter, as
+in the KAT docs: `object:`, `type:`, `status:` ...) is shown as a small property
+card instead of being read as markdown, where it became one huge heading.
+`key: value` lines, `[a, b]` lists and `- item` lists are laid out; anything more
+complex is shown as written in a monospace box. Only the preview changes: the
+source, exports and Copy for Claude keep the block exactly as written
+(`Rendering/FrontMatter.cs`). A `---` anywhere else is still a horizontal rule.
+
+**Inline HTML.** As on GitHub, simple formatting tags render: `<br>`, `<ul>`/`<ol>`/`<li>`
+(handy inside table cells, where markdown lists cannot go), `<b>`, `<i>`, `<sub>`,
+`<sup>`, `<kbd>`, `<details>`/`<summary>` and similar. Only bare tags are allowed:
+a tag with any attribute, and anything like `<script>`, `<img>`, `<a>` or `<input>`,
+is shown as literal text, so a note can never run script in the preview
+(`Rendering/SafeHtml.cs`). `<!-- comments -->` are hidden.
+
 ## Search and refresh
 
-- **Search** (`Ctrl+F`, or **View -> Find notes**) sits at the top of the note
+- **Find in this note** (`Ctrl+F`, or **View -> Find in this note**) opens a bar
+  above the panes and searches the editor and the preview together. The editor
+  selects its current match. The preview highlights every match, with the
+  current one in orange; the page itself is not changed, so links and checkboxes
+  keep working. `Enter` / `F3` goes to the next match, `Shift+Enter` /
+  `Shift+F3` to the previous one, and `Esc` closes the bar. Text you have
+  selected becomes the search. The two panes count separately ("Editor: 2 of 5 ·
+  Preview: 2 of 4"), because markdown and rendered text differ (link targets,
+  `**` markers). A hidden pane is not searched.
+- **Right-click in the preview** offers Copy (with formatting, as `Ctrl+C`
+  does), Select all and Find in note, instead of the browser's own menu.
+- **Search** (`Ctrl+Shift+F`, or **View -> Find notes**) sits at the top of the note
   list and filters it as you type (250ms debounce, as the plan specifies).
   Every word must appear in the title or body, in any order; `"quoted text"` is
   an exact phrase. `Enter` searches immediately, `Down` moves into the results,
