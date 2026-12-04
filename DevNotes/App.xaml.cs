@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using DevNotes.Config;
@@ -24,8 +25,20 @@ public partial class App : Application
     /// </summary>
     private bool _startupComplete;
 
-    /// <summary>Ready to use once startup has completed.</summary>
-    public NoteRepository Repository { get; private set; } = null!;
+    /// <summary>
+    /// The live database, or null when DevNotes is running as a standalone
+    /// editor - no saved connection, or the user chose to work without one when
+    /// the server could not be reached.
+    /// </summary>
+    public NoteRepository? Repository { get; private set; }
+
+    public bool IsConnected => Repository is not null;
+
+    /// <summary>
+    /// The file DevNotes was started with (double-clicked, "Open with", or
+    /// dropped on the exe), or null. It opens as an unsaved note.
+    /// </summary>
+    public string? StartupFile { get; private set; }
 
     /// <summary>What the app is connected to - shown in the status bar.</summary>
     public ConnectionProfile? ActiveProfile => _book.Active;
@@ -47,6 +60,17 @@ public partial class App : Application
 
         try
         {
+            StartupFile = FindStartupFile(e.Args);
+
+            // Already open? Give it the file and go - before connecting to
+            // anything, so a double-click is instant.
+            if (StartupFile is not null && SingleInstance.TryHandOff(StartupFile))
+            {
+                Log.Info("Handed the file to the running DevNotes - exiting");
+                Shutdown();
+                return;
+            }
+
             StartUp();
         }
         catch (Exception ex)
@@ -63,40 +87,74 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// The first command-line argument that names an existing file. A missing
+    /// file is reported and ignored - a bad argument must not stop the app.
+    /// </summary>
+    private static string? FindStartupFile(IReadOnlyList<string> args)
+    {
+        foreach (var arg in args)
+        {
+            var candidate = arg.Trim().Trim('"');
+            if (candidate.Length == 0 || candidate.StartsWith('-')) continue;
+
+            try
+            {
+                var full = Path.GetFullPath(candidate);
+                if (File.Exists(full))
+                {
+                    Log.Info($"Started with file {full}");
+                    return full;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Not a usable path - reported below.
+            }
+
+            Log.Warn($"Ignoring command-line argument \"{arg}\" - no such file");
+            ShowMessage(null, $"DevNotes could not find the file:\n\n{arg}", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        return null;
+    }
+
     private void StartUp()
     {
         _book = ConnectionStore.Load();
         Log.Info($"Loaded {_book.Profiles.Count} saved connection(s); active: {_book.Active?.Describe() ?? "(none)"}");
 
         // First run, or the stored file could not be read: create the first
-        // profile through the same editor the manager uses.
-        if (_book.Active is null)
+        // profile through the same editor the manager uses. Not when a file was
+        // double-clicked - then the user wants the file, not a setup dialog, and
+        // DevNotes opens as a plain editor (File -> Connections later).
+        if (_book.Active is null && StartupFile is null)
         {
             Log.Info("No usable active connection - showing the connection dialog");
 
             var editor = new ConnectionDialog();
-            if (editor.ShowDialog() != true || editor.Profile is null)
+            if (editor.ShowDialog() == true && editor.Profile is not null)
             {
-                Log.Info("Connection dialog cancelled - exiting");
-                Shutdown();
-                return;
+                _book.Profiles.Add(editor.Profile);
+                _book.ActiveId = editor.Profile.Id;
+                _book.Normalise();
+
+                // Encrypted at rest with DPAPI (CurrentUser scope) - never plaintext,
+                // never in app.config, never in source control.
+                ConnectionStore.Save(_book);
             }
-
-            _book.Profiles.Add(editor.Profile);
-            _book.ActiveId = editor.Profile.Id;
-            _book.Normalise();
-
-            // Encrypted at rest with DPAPI (CurrentUser scope) - never plaintext,
-            // never in app.config, never in source control.
-            ConnectionStore.Save(_book);
+            else
+            {
+                Log.Info("Connection dialog cancelled - starting without a database");
+            }
         }
 
-        if (!Activate(_book.Active!, owner: null))
-        {
-            Log.Info("No connection could be activated - exiting");
-            Shutdown();
-            return;
-        }
+        // No connection is not fatal: DevNotes then runs as a standalone
+        // markdown editor, and File -> Connections can connect later.
+        if (_book.Active is null)
+            Log.Info("No connection - running as a standalone editor");
+        else if (!Activate(_book.Active, owner: null))
+            Log.Info("No connection could be activated - running as a standalone editor");
 
         // Set explicitly: WPF makes the first Window ever created the
         // MainWindow, which on first run is the ConnectionDialog.
@@ -104,6 +162,9 @@ public partial class App : Application
         MainWindow = main;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         main.Show();
+
+        // From now on, double-clicked files come to this window.
+        SingleInstance.Listen(path => Dispatcher.BeginInvoke(() => main.OpenHandedOffFile(path)));
 
         _startupComplete = true;
         Log.Info("Startup complete");
@@ -177,11 +238,17 @@ public partial class App : Application
                 // At startup there is no owner yet. MessageBox.Show(Window, ...)
                 // throws "Value cannot be null (Parameter 'window')" for a null
                 // owner, so ShowMessage picks the right overload.
+                // Cancel never closes the app: at startup it opens DevNotes as a
+                // standalone editor; later it leaves things as they were.
+                var cancelMeans = owner is null || !IsConnected
+                    ? "work without a database (you can still open and save .md files)"
+                    : "keep the current connection";
+
                 var answer = ShowMessage(
                     owner,
                     $"DevNotes could not use \"{profile.Name}\" ({profile.Describe()}).\n\n" +
                     ex.Message +
-                    "\n\nYes: try again.\nNo: open the connection manager.\nCancel: close DevNotes.",
+                    $"\n\nYes: try again.\nNo: open the connection manager.\nCancel: {cancelMeans}.",
                     MessageBoxButton.YesNoCancel,
                     MessageBoxImage.Warning);
 

@@ -75,13 +75,24 @@ public partial class MainWindow : Window
         _searchTimer = new DispatcherTimer { Interval = SearchDebounce };
         _searchTimer.Tick += SearchTimer_Tick;
 
-        Title = $"DevNotes - {_machineName}";
-
         LoadNoteList(selectNoteId: null);
-        SelectFirstListedNote();
+
+        // Started by double-clicking a file: open it, unsaved. Otherwise the
+        // first note, as before (or a blank page with no database).
+        var startupFile = ((App)Application.Current).StartupFile;
+        if (startupFile is null || !OpenFile(startupFile))
+            SelectFirstListedNote();
+
+        ApplyConnectionState();
     }
 
-    private NoteRepository Repository => ((App)Application.Current).Repository;
+    /// <summary>
+    /// The database. Everything that uses it is disabled while not connected
+    /// (see <see cref="ApplyConnectionState"/>), so reaching this offline is a bug.
+    /// </summary>
+    private NoteRepository Repository =>
+        ((App)Application.Current).Repository
+        ?? throw new InvalidOperationException("DevNotes is not connected to a database.");
 
     /// <param name="folderId">Where the note will be filed when it is first saved.</param>
     private static Note NewBlankNote(int? folderId = null) => new()
@@ -112,10 +123,27 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // Back along followed links. Alt+key arrives as Key.System.
+        if (e.KeyboardDevice.Modifiers == ModifierKeys.Alt && e.Key == Key.System)
+        {
+            if (e.SystemKey == Key.Left && _linkHistory.Count > 0)
+            {
+                e.Handled = true;
+                GoBack();
+                return;
+            }
+            if (e.SystemKey == Key.Right && _forwardHistory.Count > 0)
+            {
+                e.Handled = true;
+                GoForward();
+                return;
+            }
+        }
+
         if (e.Key == Key.F5 && e.KeyboardDevice.Modifiers == ModifierKeys.None)
         {
             e.Handled = true;
-            RefreshFromServer();
+            if (IsConnected) RefreshFromServer();
             return;
         }
 
@@ -124,7 +152,12 @@ public partial class MainWindow : Window
             if (e.Key == Key.N)
             {
                 e.Handled = true;
-                OpenTemplates();
+                if (IsConnected) OpenTemplates();
+            }
+            else if (e.Key == Key.S)
+            {
+                e.Handled = true;
+                SaveToFile(saveAs: false);
             }
             else if (e.Key == Key.C)
             {
@@ -145,12 +178,17 @@ public partial class MainWindow : Window
         if (e.Key == Key.F)
         {
             e.Handled = true;
-            FocusSearch();
+            if (IsConnected) FocusSearch();
         }
         else if (e.Key == Key.S)
         {
             e.Handled = true;
-            SaveNote();
+            SaveDocument();
+        }
+        else if (e.Key == Key.O)
+        {
+            e.Handled = true;
+            PromptOpenFile();
         }
         else if (e.Key == Key.N)
         {
@@ -328,6 +366,41 @@ public partial class MainWindow : Window
             // Clicks on task checkboxes in the preview come back as messages.
             PreviewView.CoreWebView2.WebMessageReceived += PreviewView_WebMessageReceived;
 
+            // Link clicks come back as messages too (see FollowLink). A
+            // middle-click or Shift+click would otherwise open a bare browser
+            // window on the link; never allow that.
+            PreviewView.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
+
+            // Every render is a NavigateToString, so the browser keeps a history
+            // of old previews. Going "back" through it (a mouse back button the
+            // page script did not catch, say) shows a stale page the app no
+            // longer drives - its links and checkboxes stop working. Never allow
+            // it; the page script turns those buttons into DevNotes' own Back /
+            // Forward. The preview is always at the newest entry, so a history
+            // move that gets this far can only be "back".
+            PreviewView.CoreWebView2.NavigationStarting += (_, args) =>
+            {
+                if (args.NavigationKind != CoreWebView2NavigationKind.BackOrForward) return;
+                args.Cancel = true;
+                Dispatcher.BeginInvoke(GoBack);
+            };
+
+            // Large vendored scripts (Mermaid) are served from disk, not
+            // injected into every render - see MarkdownRenderer.AssetHost.
+            try
+            {
+                if (Directory.Exists(MarkdownRenderer.AssetFolder))
+                    PreviewView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                        MarkdownRenderer.AssetHost, MarkdownRenderer.AssetFolder,
+                        CoreWebView2HostResourceAccessKind.Allow);
+                else
+                    Log.Warn($"Preview assets folder missing ({MarkdownRenderer.AssetFolder}) - diagrams will show as code");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Preview assets could not be mapped - diagrams will show as code", ex);
+            }
+
             _isWebViewReady = true;
             await RenderPreviewAsync();
         }
@@ -418,6 +491,13 @@ public partial class MainWindow : Window
             }
 
             await SetPreviewScrollTopAsync(scrollTop);
+
+            // Opened from a link with a "#heading" on it.
+            if (_pendingAnchor is { } anchor)
+            {
+                _pendingAnchor = null;
+                await ScrollPreviewToAnchorAsync(anchor);
+            }
         }
         catch (Exception ex)
         {
@@ -451,7 +531,9 @@ public partial class MainWindow : Window
         try
         {
             var invariant = scrollTop.ToString(CultureInfo.InvariantCulture);
-            await PreviewView.ExecuteScriptAsync($"window.scrollTo(0, {invariant});");
+            // Remembered on the page too: diagrams finish drawing after this
+            // and grow the page, and then put the position back.
+            await PreviewView.ExecuteScriptAsync($"window.__devnotesScrollTop = {invariant}; window.scrollTo(0, {invariant});");
         }
         catch (Exception)
         {
@@ -475,6 +557,18 @@ public partial class MainWindow : Window
     {
         IReadOnlyList<NoteSummary> items;
         IReadOnlyList<Folder> folders;
+
+        if (!IsConnected)
+        {
+            // Standalone editor: an empty (and disabled) list pane.
+            _listLoadedAt = null;
+            _searchedNotes = Array.Empty<NoteSummary>();
+            _folders = Array.Empty<Folder>();
+            RebuildFolderTree();
+            ShowNotesInSelectedFolder(null);
+            return true;
+        }
+
         try
         {
             // Tag filtering is still Phase 2; the repository already takes it.
@@ -677,6 +771,8 @@ public partial class MainWindow : Window
     /// </summary>
     private void RefreshFromServer()
     {
+        if (!IsConnected) return;
+
         // Whatever is typed in the search box counts, even mid-debounce.
         _searchTimer.Stop();
         _appliedSearch = SearchBox.Text.Trim();
@@ -848,8 +944,10 @@ public partial class MainWindow : Window
         // A new note is filed in whichever folder is selected when it is started.
         _current = note ?? NewBlankNote(FolderForNewNote());
         _currentTags = _current.Tags;
+        _currentFile = null;
         _isDirty = false;
 
+        UpdateWindowTitle();
         UpdateStatusBar();
         _ = RenderPreviewAsync(preserveScroll: sameNote);
     }
@@ -933,6 +1031,11 @@ public partial class MainWindow : Window
         // A new note goes in the folder chosen when it was started; "save as
         // new" from a conflict files the copy alongside the original.
         var newNoteId = Repository.Create(title, content, _machineName, _currentTags, _current.FolderId);
+
+        // A note opened from a file is now an ordinary database note; later
+        // saves go to the database, not back to the file.
+        _currentFile = null;
+        UpdateWindowTitle();
 
         AdoptServerState(newNoteId);
         LoadNoteList(selectNoteId: newNoteId);
@@ -1055,18 +1158,25 @@ public partial class MainWindow : Window
 
     private void Connections_Click(object sender, RoutedEventArgs e)
     {
-        if (!ConfirmDiscardOrSave()) return;
+        // A note that is not in any database (opened from a file, or written
+        // while offline) belongs to neither connection, so it stays open
+        // across the switch - connecting is how it gets saved as a note.
+        var keepOpen = _current.NoteId == 0 && (_currentFile is not null || !IsConnected);
+        if (!keepOpen && !ConfirmDiscardOrSave()) return;
 
         var app = (App)Application.Current;
 
         // False means either nothing changed, or the switch failed - in which
-        // case the previous connection is still in force and App has already
-        // reported why.
+        // case the previous connection (or none) is still in force and App has
+        // already reported why.
         if (!app.ManageConnections(this)) return;
 
         // Everything on screen came from the previous database.
         LoadNoteList(selectNoteId: null);
-        SelectFirstListedNote();
+        if (keepOpen) _current.FolderId = null;   // a folder id from the old database means nothing here
+        else SelectFirstListedNote();
+
+        ApplyConnectionState();
     }
 
     /// <summary>
@@ -1077,13 +1187,21 @@ public partial class MainWindow : Window
     {
         if (!_isDirty) return true;
 
+        // A file note saves back to its file - leaving it never puts it in the
+        // database behind the user's back. With no database, a new note can
+        // only go to a file.
+        var toFile = IsFileDocument || !IsConnected;
+        var yes = !toFile ? "save them first"
+            : _currentFile is not null && _current.NoteId == 0 ? $"save them to {Path.GetFileName(_currentFile)} first"
+            : "save them to a file first";
+
         var answer = MessageBox.Show(this,
-            "This note has unsaved changes.\n\nYes: save them first.\nNo: discard them.\nCancel: stay here.",
+            $"This note has unsaved changes.\n\nYes: {yes}.\nNo: discard them.\nCancel: stay here.",
             "DevNotes", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
 
         return answer switch
         {
-            MessageBoxResult.Yes => SaveNote(),
+            MessageBoxResult.Yes => toFile ? SaveToFile(saveAs: false) : SaveNote(),
             MessageBoxResult.No => true,
             _ => false
         };
@@ -1106,9 +1224,14 @@ public partial class MainWindow : Window
         // Attribution is by machine, not user. Timestamps are stored UTC and
         // shown in local time.
         var folder = FolderPath(_current.FolderId);
-        StatusLeft.Text = _current.NoteId == 0
+        var connected = IsConnected;
+        StatusLeft.Text = IsFileDocument
+            ? $"File: {_currentFile}" +
+              (connected ? "   |   Not in the database - Save adds it as a note" : string.Empty)
+            : _current.NoteId == 0
             ? $"Machine: {_machineName}   |   New note, not saved yet" +
-              (folder is null ? string.Empty : $" - will be filed in {folder}")
+              (!connected ? " - Ctrl+S saves it to a file"
+               : folder is null ? string.Empty : $" - will be filed in {folder}")
             : $"Machine: {_machineName}" +
               (folder is null ? string.Empty : $"   |   In {folder}") +
               $"   |   Created {Timestamps.Format(_current.CreatedDate)} on {_current.CreatedOn}" +
@@ -1116,7 +1239,9 @@ public partial class MainWindow : Window
 
         // Which database these notes are coming from - two machines, and more
         // than one target once the connection manager is in play.
-        StatusConnection.Text = ((App)Application.Current).ActiveProfile?.Describe() ?? string.Empty;
+        StatusConnection.Text = connected
+            ? ((App)Application.Current).ActiveProfile?.Describe() ?? string.Empty
+            : "Not connected - standalone editor";
 
         // How stale the list might be - the other machine does not push changes.
         if (_listLoadedAt is { } loadedAt)
@@ -1193,7 +1318,9 @@ public partial class MainWindow : Window
             }
         }
 
-        CaptureFolderPaneSettings();
+        // Offline the tree is empty; capturing it would forget which folders
+        // were open and selected.
+        if (IsConnected) CaptureFolderPaneSettings();
 
         _settings.Save();
     }

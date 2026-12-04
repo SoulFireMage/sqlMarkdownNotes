@@ -204,7 +204,19 @@ public partial class MainWindow
         {
             using var message = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
             var root = message.RootElement;
-            if (root.GetProperty("kind").GetString() != "task") return;
+            var kind = root.GetProperty("kind").GetString();
+            if (kind == "link")
+            {
+                FollowLink(root.GetProperty("href").GetString() ?? string.Empty);
+                return;
+            }
+            if (kind == "nav")
+            {
+                if (root.GetProperty("dir").GetString() == "forward") GoForward();
+                else GoBack();
+                return;
+            }
+            if (kind != "task") return;
 
             var index = root.GetProperty("index").GetInt32();
             var text = SourceBox.Text;

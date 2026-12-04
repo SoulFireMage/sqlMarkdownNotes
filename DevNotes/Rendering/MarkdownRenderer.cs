@@ -38,6 +38,19 @@ public static class MarkdownRenderer
         .DisableHtml()
         .Build();
 
+    /// <summary>
+    /// The WebView2 virtual host the preview loads large vendored scripts from
+    /// (mapped to <see cref="AssetFolder"/>). A reserved ".example" name, so it
+    /// can never be a real site.
+    /// </summary>
+    public const string AssetHost = "devnotes-assets.example";
+
+    /// <summary>Where the vendored assets sit: Rendering\vendor next to the exe.</summary>
+    public static string AssetFolder => Path.Combine(AppContext.BaseDirectory, "Rendering", "vendor");
+
+    private const string MermaidScriptTag =
+        "<script src=\"https://" + AssetHost + "/mermaid.min.js\"></script>";
+
     private static readonly Lazy<string> Css = new(LoadCss, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static readonly Lazy<string> Script = new(LoadScript, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -70,6 +83,7 @@ public static class MarkdownRenderer
         string body;
         IReadOnlyList<int> taskLines = Array.Empty<int>();
         var done = 0;
+        var hasDiagram = false;
 
         if (source.Trim().Length == 0)
         {
@@ -86,6 +100,10 @@ public static class MarkdownRenderer
             var tasks = document.Descendants<TaskList>().ToList();
             taskLines = tasks.Select(t => t.Line).ToList();
             done = tasks.Count(t => t.Checked);
+
+            // Mermaid is only loaded by a note that has a diagram in it.
+            hasDiagram = document.Descendants<FencedCodeBlock>()
+                .Any(b => string.Equals(b.Info?.Trim(), "mermaid", StringComparison.OrdinalIgnoreCase));
         }
 
         var template = """
@@ -100,6 +118,7 @@ public static class MarkdownRenderer
             </head>
             <body>
             __DEVNOTES_BODY__
+            __DEVNOTES_SCRIPTS__
             </body>
             </html>
             """;
@@ -108,6 +127,8 @@ public static class MarkdownRenderer
         // source, it is only ever a replacement value.
         var html = template
             .Replace("__DEVNOTES_CSS__", Css.Value)
+            // Before the body: note text must never be scanned for placeholders.
+            .Replace("__DEVNOTES_SCRIPTS__", hasDiagram ? MermaidScriptTag : string.Empty)
             .Replace("__DEVNOTES_BODY__", body);
 
         return new RenderResult(html, taskLines, done, taskLines.Count);
@@ -130,10 +151,41 @@ public static class MarkdownRenderer
         const string boot = """
 
             document.addEventListener('DOMContentLoaded', function () {
+                // Mermaid diagrams (only when the host added the mermaid script,
+                // i.e. the note has a ```mermaid block). Each block becomes a
+                // <pre class="mermaid"> holding the diagram text - whichever form
+                // Markdig wrote it in - so the highlighter leaves it alone.
+                var diagrams = false;
+                try {
+                    if (window.mermaid) {
+                        document.querySelectorAll('pre > code.language-mermaid, div.mermaid, pre.mermaid').forEach(function (el) {
+                            var holder = el.tagName === 'CODE' ? el.parentNode : el;
+                            var pre = document.createElement('pre');
+                            pre.className = 'mermaid';
+                            pre.textContent = el.textContent;
+                            holder.parentNode.replaceChild(pre, holder);
+                            diagrams = true;
+                        });
+                    }
+                } catch (e) { diagrams = false; }
+
                 try {
                     hljs.configure({ ignoreUnescapedHTML: true });
                     hljs.highlightAll();
                 } catch (e) { /* highlighting is decoration - never fatal */ }
+
+                if (diagrams) {
+                    try {
+                        // 'strict': labels cannot carry script or click handlers.
+                        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default' });
+                        mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true }).then(function () {
+                            document.documentElement.setAttribute('data-diagrams', 'done');
+                            // Diagrams grow the page after the host restored the
+                            // scroll position; restore it again now they are drawn.
+                            if (window.__devnotesScrollTop) window.scrollTo(0, window.__devnotesScrollTop);
+                        });
+                    } catch (e) { /* a broken diagram must not take the preview down */ }
+                }
 
                 // Task checkboxes are clickable. The click is not applied here:
                 // the host flips "[ ]"/"[x]" in the markdown and re-renders, so
@@ -153,6 +205,39 @@ public static class MarkdownRenderer
                     });
                 } catch (e) { /* never fatal */ }
             });
+
+            // Links never navigate the preview itself (that would replace the
+            // note with a blank or foreign page). In-page "#anchors" scroll
+            // here; anything else goes to the host as written - relative paths
+            // included - which opens .md files and web links.
+            document.addEventListener('click', function (e) {
+                try {
+                    var link = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                    if (!link) return;
+                    var href = link.getAttribute('href') || '';
+                    e.preventDefault();
+                    if (href.charAt(0) === '#') {
+                        var target = document.getElementById(decodeURIComponent(href.slice(1)));
+                        if (target) target.scrollIntoView();
+                        return;
+                    }
+                    if (href && window.chrome && window.chrome.webview)
+                        window.chrome.webview.postMessage({ kind: 'link', href: href });
+                } catch (err) { /* never fatal */ }
+            }, true);
+
+            // The mouse's back / forward buttons. Left alone, the browser would
+            // walk its own history of rendered previews - stale pages the host
+            // no longer controls. Instead they mean DevNotes' Back / Forward.
+            document.addEventListener('mousedown', function (e) {
+                if (e.button === 3 || e.button === 4) e.preventDefault();
+            }, true);
+            document.addEventListener('mouseup', function (e) {
+                if (e.button !== 3 && e.button !== 4) return;
+                e.preventDefault();
+                if (window.chrome && window.chrome.webview)
+                    window.chrome.webview.postMessage({ kind: 'nav', dir: e.button === 3 ? 'back' : 'forward' });
+            }, true);
             """;
 
         return highlighter + boot;

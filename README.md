@@ -61,6 +61,76 @@ A file written by an earlier build held a bare connection string. It is detected
 on load and wrapped into a single profile named `Default`, so an existing setup
 keeps working without re-entering anything.
 
+## Opening .md files, and working without a database
+
+DevNotes takes a file on the command line, so it can be the default app for
+`.md` files:
+
+```powershell
+DevNotes.exe "C:\work\plan.md"
+```
+
+To open `.md` files with it on double-click: right-click any `.md` file ->
+*Open with* -> *Choose another app* -> *Choose an app on your PC* -> browse to
+`DevNotes.exe` -> tick *Always*. After a build the exe is in
+`DevNotes\bin\Debug\net8.0-windows\` (or `Release`); for a copy that does not move
+when you rebuild, `dotnet publish -c Release -o C:\Tools\DevNotes` and point
+*Open with* at `C:\Tools\DevNotes\DevNotes.exe`.
+
+What happens when a file is opened:
+
+- It opens in the editor and preview as a **new, unsaved note**, titled after the
+  file name (`plan.md` -> `plan`). The text is taken exactly as it is, front matter
+  included.
+- **Nothing is written to the database.** Pressing **Save** (or Ctrl+S) while
+  connected is what makes it an ordinary note, filed in the selected folder.
+  From then on it is a database note; the file is left alone.
+- Until then it is a file document: **File -> Save to file** (Ctrl+Shift+S) writes
+  it back to the same file - UTF-8, keeping the file's own byte-order mark (or
+  lack of one) and line endings. *Save to file as...* picks a new name.
+- Leaving it with unsaved changes (another note, New, closing) offers to save
+  **to the file**, never to the database.
+- **File -> Open file...** (Ctrl+O) does the same from inside the app.
+
+**Without a database.** DevNotes no longer needs one to start:
+
+- Started with a file and no saved connection: it opens straight away as a plain
+  editor - no connection dialog.
+- The saved connection cannot be reached: the error now offers *Cancel: work
+  without a database* instead of closing. (An unreachable server still takes up to
+  the 15 s connect timeout before that message appears.)
+- The first-run connection dialog can be cancelled to the same effect.
+
+Offline, the note list, folders, Save, Refresh, Find, templates and import are
+disabled and the title bar says *(not connected)*. The editor, preview, formatting
+toolbar, Export note and Copy for Claude all work, and **Ctrl+S saves to a file**.
+*File -> Connections...* connects later; an open file stays open, and Save then
+adds it to that database.
+
+**One window.** Double-clicking a file while DevNotes is open opens it in that
+window (with the usual offer to save unsaved changes first) and brings the window
+forward; the new launch exits before connecting to anything. The hand-off is a
+named pipe that only the same Windows user, in the same session, can reach. If a
+dialog is open in the running window the file waits until it closes. Starting
+DevNotes *without* a file still opens a separate window, e.g. for another
+connection; the first window opened is the one that receives files, and another
+takes over when it closes.
+
+**Links in the preview.** Clicking a link to a `.md` file opens it the same way a
+double-click does - unsaved, nothing written to the database. Relative links
+(`views/KAT.AssetAttributes.md`, `../README.md`, `%20` and all) resolve against the
+folder of the open file, so a folder of docs that link to each other can be
+browsed; `#heading` on the end scrolls to it, and a link to a folder opens its
+`README.md`. The **◀ ▶** toolbar arrows (also Alt+Left / Alt+Right, View -> Back /
+Forward, and the mouse's back / forward buttons) retrace followed links; following
+a new link clears Forward, as in a browser. The mouse buttons are caught by the
+preview itself: left to the browser control they walked its own history of old
+rendered pages, which the app no longer drove - links stopped working until a
+restart. Any such history move is now cancelled and treated as Back. `http(s)` and
+`mailto` links open in the browser. Anything else - a `.sql`, `.bat`, `.exe` - is
+not opened: a click in a preview should never run a file. Relative links cannot be
+followed from a database note, since it has no folder to resolve them against.
+
 ## Diagnostics log
 
 Errors are written to `%LOCALAPPDATA%\DevNotes\Logs\devnotes-yyyyMMdd.log` -
@@ -120,6 +190,19 @@ Two implementation notes worth knowing:
   site is reached over VPN and Horizon and may have no internet at all.
   `highlight.min.js` is the common language bundle; the PowerShell grammar is not
   in it, so `highlight-powershell.min.js` is appended.
+
+**Mermaid diagrams.** A ` ```mermaid ` block is drawn as a diagram - flowcharts,
+sequence, ER, class, state, Gantt and the rest. Mermaid 12.4.1 (MIT) is vendored in
+`Rendering/vendor/`. At 5.7 MB it is too big to inject into every render the way
+the highlighter is (and `NavigateToString` caps a page at 2 MB), so it is copied
+next to the exe and served from disk through a WebView2 virtual host
+(`https://devnotes-assets.example/`, `MarkdownRenderer.AssetHost`). A note only
+loads it if it has a diagram, so other notes render as fast as before. Labels are
+rendered with Mermaid's `strict` security level (no script, no click handlers). A
+diagram with a syntax error shows Mermaid's error marker rather than breaking the
+preview. If the `vendor` folder is missing, diagrams fall back to showing as code.
+The markdown itself is untouched: Export, Copy for Claude and GitHub all still see
+the ` ```mermaid ` source.
 
 ## Search and refresh
 

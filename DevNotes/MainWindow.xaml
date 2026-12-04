@@ -11,7 +11,8 @@
         Background="{DynamicResource WindowBackgroundBrush}"
         Loaded="Window_Loaded"
         Closing="Window_Closing"
-        PreviewKeyDown="Window_PreviewKeyDown">
+        PreviewKeyDown="Window_PreviewKeyDown"
+        PreviewMouseDown="Window_PreviewMouseDown">
 
     <Grid>
         <Grid.RowDefinitions>
@@ -24,16 +25,20 @@
         <!-- Menu (standard chrome deliberately - no custom WindowChrome) -->
         <Menu Grid.Row="0" Background="{DynamicResource ChromeBackgroundBrush}">
             <MenuItem Header="_File">
-                <MenuItem Header="_New Note" Click="NewNote_Click" />
-                <MenuItem Header="_Save" Click="Save_Click" />
-                <MenuItem Header="New _Folder..." Click="NewFolder_Click" />
+                <MenuItem Header="_New Note" InputGestureText="Ctrl+N" Click="NewNote_Click" />
+                <MenuItem x:Name="SaveMenuItem" Header="_Save to database" InputGestureText="Ctrl+S" Click="Save_Click" />
+                <MenuItem x:Name="NewFolderMenuItem" Header="New _Folder..." Click="NewFolder_Click" />
                 <Separator />
-                <MenuItem Header="New from _template..." InputGestureText="Ctrl+Shift+N" Click="Templates_Click" />
-                <MenuItem Header="Save as te_mplate..." Click="SaveAsTemplate_Click" />
-                <MenuItem Header="Manage templates..." Click="Templates_Click" />
+                <MenuItem Header="_Open file..." InputGestureText="Ctrl+O" Click="OpenFile_Click" />
+                <MenuItem x:Name="SaveFileMenuItem" Header="Save to _file" InputGestureText="Ctrl+Shift+S" Click="SaveFile_Click" />
+                <MenuItem Header="Save to file _as..." Click="SaveFileAs_Click" />
                 <Separator />
-                <MenuItem Header="_Import markdown files..." Click="ImportFiles_Click" />
-                <MenuItem Header="Import a fol_der of markdown..." Click="ImportDirectory_Click" />
+                <MenuItem x:Name="NewFromTemplateMenuItem" Header="New from _template..." InputGestureText="Ctrl+Shift+N" Click="Templates_Click" />
+                <MenuItem x:Name="SaveAsTemplateMenuItem" Header="Save as te_mplate..." Click="SaveAsTemplate_Click" />
+                <MenuItem x:Name="ManageTemplatesMenuItem" Header="Manage templates..." Click="Templates_Click" />
+                <Separator />
+                <MenuItem x:Name="ImportFilesMenuItem" Header="_Import markdown files..." Click="ImportFiles_Click" />
+                <MenuItem x:Name="ImportDirectoryMenuItem" Header="Import a fol_der of markdown..." Click="ImportDirectory_Click" />
                 <MenuItem Header="_Export note..." Click="ExportNote_Click" />
                 <MenuItem Header="Copy note for _Claude" InputGestureText="Ctrl+Shift+C" Click="CopyForClaude_Click" />
                 <Separator />
@@ -42,10 +47,23 @@
                 <MenuItem Header="E_xit" Click="Exit_Click" />
             </MenuItem>
             <MenuItem Header="_View">
-                <MenuItem Header="_Refresh from server"
+                <MenuItem x:Name="BackMenuItem"
+                          Header="_Back (followed link)"
+                          InputGestureText="Alt+Left"
+                          IsEnabled="False"
+                          Click="Back_Click" />
+                <MenuItem x:Name="ForwardMenuItem"
+                          Header="_Forward"
+                          InputGestureText="Alt+Right"
+                          IsEnabled="False"
+                          Click="Forward_Click" />
+                <Separator />
+                <MenuItem x:Name="RefreshMenuItem"
+                          Header="_Refresh from server"
                           InputGestureText="F5"
                           Click="Refresh_Click" />
-                <MenuItem Header="_Find notes"
+                <MenuItem x:Name="FindMenuItem"
+                          Header="_Find notes"
                           InputGestureText="Ctrl+F"
                           Click="Find_Click" />
                 <Separator />
@@ -80,9 +98,28 @@
                 </LinearGradientBrush>
             </Border.OpacityMask>
             <StackPanel Orientation="Horizontal">
+                <!-- Back / forward along followed links; disabled until there is somewhere to go. -->
+                <Button x:Name="BackButton"
+                        Content="◀"
+                        Padding="8,4"
+                        Margin="0,0,2,0"
+                        IsEnabled="False"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="Back - after following a link (Alt+Left)"
+                        Click="Back_Click" />
+                <Button x:Name="ForwardButton"
+                        Content="▶"
+                        Padding="8,4"
+                        Margin="0,0,12,0"
+                        IsEnabled="False"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="Forward (Alt+Right)"
+                        Click="Forward_Click" />
                 <Button Content="New" Padding="16,4" Margin="0,0,8,0" Click="NewNote_Click" />
-                <Button Content="Save" Padding="16,4" Margin="0,0,8,0" Click="Save_Click" />
-                <Button Content="Refresh"
+                <Button x:Name="SaveButton" Content="Save" Padding="16,4" Margin="0,0,8,0" Click="Save_Click"
+                        ToolTip="Save to the database (Ctrl+S)" />
+                <Button x:Name="RefreshButton"
+                        Content="Refresh"
                         Padding="12,4"
                         Margin="0,0,12,0"
                         Click="Refresh_Click"
@@ -101,7 +138,8 @@
                               Checked="PreviewPaneToggle_Checked"
                               Unchecked="PreviewPaneToggle_Unchecked"
                               ToolTip="Show or hide the rendered preview, leaving just the raw markdown (Ctrl+P)" />
-                <Button Content="Templates"
+                <Button x:Name="TemplatesButton"
+                        Content="Templates"
                         Padding="10,4"
                         Margin="0,0,8,0"
                         Click="Templates_Click"
@@ -131,7 +169,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- List pane: folder tree above, the notes in the selected folder below -->
-            <Grid Grid.Column="0" Background="{DynamicResource PaneBackgroundBrush}">
+            <Grid x:Name="ListPane" Grid.Column="0" Background="{DynamicResource PaneBackgroundBrush}">
                 <Grid.RowDefinitions>
                     <RowDefinition x:Name="FolderRow" Height="3*" MinHeight="70" />
                     <RowDefinition Height="4" />

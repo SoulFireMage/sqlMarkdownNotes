@@ -26,4 +26,12 @@
     <EmbeddedResource Include="Rendering\highlight-powershell.min.js" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Mermaid diagrams. Too big (5.7 MB) to inject into every render like
+         highlight.js, so it is copied next to the exe and served to the preview
+         from disk by a WebView2 virtual host - only notes with a ```mermaid
+         block load it. See MarkdownRenderer.AssetHost. -->
+    <Content Include="Rendering\vendor\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
