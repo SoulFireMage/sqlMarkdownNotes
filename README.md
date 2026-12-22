@@ -73,7 +73,7 @@ DevNotes.exe "C:\work\plan.md"
 To open `.md` files with it on double-click: right-click any `.md` file ->
 *Open with* -> *Choose another app* -> *Choose an app on your PC* -> browse to
 `DevNotes.exe` -> tick *Always*. After a build the exe is in
-`DevNotes\bin\Debug\net8.0-windows\` (or `Release`); for a copy that does not move
+`DevNotes\bin\Debug\net11.0-windows\` (or `Release`); for a copy that does not move
 when you rebuild, `dotnet publish -c Release -o C:\Tools\DevNotes` and point
 *Open with* at `C:\Tools\DevNotes\DevNotes.exe`.
 
